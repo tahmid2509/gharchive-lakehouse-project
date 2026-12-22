@@ -1,0 +1,86 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 590" width="1000" height="590" role="img" aria-label="Data flow from GH Archive through S3, Bronze, Silver, staging and Gold to the dashboard">
+  <style>
+    text { font-family: "Segoe UI", Helvetica, Arial, sans-serif; fill: #1f2328; }
+    .t { font-size: 16.5px; font-weight: 600; fill: #ffffff; }
+    .b { font-size: 15px; }
+    .bb { font-size: 16px; font-weight: 600; }
+    .s { font-size: 15.5px; font-weight: 600; fill: #57606a; }
+    .n { font-size: 14px; fill: #57606a; }
+    .a { fill: none; stroke: #57606a; stroke-width: 1.8; }
+  </style>
+  <defs><marker id="h" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#57606a"/></marker></defs>
+  <rect x="0.75" y="0.75" width="998.5" height="588.5" rx="10" fill="#ffffff" stroke="#d0d7de" stroke-width="1.5"/>
+  <text x="106.0" y="36" class="s" text-anchor="middle">Source and landing</text>
+  <rect x="20" y="60" width="172" height="112" rx="8" fill="#ffffff" stroke="#c4ccd4" stroke-width="1.2"/>
+  <path d="M20,68 a8,8 0 0 1 8,-8 h156 a8,8 0 0 1 8,8 v24 h-172 z" fill="#3b5b7a"/>
+  <text x="106.0" y="82" class="t" text-anchor="middle">GH Archive</text>
+  <text x="106.0" y="126.5" class="b" text-anchor="middle">168 hourly files</text>
+  <text x="106.0" y="147.5" class="b" text-anchor="middle">.json.gz</text>
+  <rect x="20" y="214" width="172" height="112" rx="8" fill="#ffffff" stroke="#c4ccd4" stroke-width="1.2"/>
+  <path d="M20,222 a8,8 0 0 1 8,-8 h156 a8,8 0 0 1 8,8 v24 h-172 z" fill="#3b5b7a"/>
+  <text x="106.0" y="236" class="t" text-anchor="middle">Python script</text>
+  <text x="106.0" y="280.5" class="b" text-anchor="middle">requests, boto3</text>
+  <text x="106.0" y="301.5" class="b" text-anchor="middle">skips what exists</text>
+  <rect x="20" y="368" width="172" height="112" rx="8" fill="#ffffff" stroke="#c4ccd4" stroke-width="1.2"/>
+  <path d="M20,376 a8,8 0 0 1 8,-8 h156 a8,8 0 0 1 8,8 v24 h-172 z" fill="#3b5b7a"/>
+  <text x="106.0" y="390" class="t" text-anchor="middle">AWS S3</text>
+  <text x="106.0" y="434.5" class="b" text-anchor="middle">raw files, stored</text>
+  <text x="106.0" y="455.5" class="b" text-anchor="middle">by date and hour</text>
+  <path d="M106.0,172 V208" class="a" marker-end="url(#h)"/>
+  <path d="M106.0,326 V362" class="a" marker-end="url(#h)"/>
+  <rect x="228" y="14" width="758" height="562" rx="10" fill="#f6f8fa" stroke="#c4ccd4" stroke-width="1.2"/>
+  <text x="246" y="38" class="s" text-anchor="start">Databricks: Unity Catalog and Delta Lake</text>
+  <rect x="248" y="60" width="156" height="136" rx="8" fill="#ffffff" stroke="#c4ccd4" stroke-width="1.2"/>
+  <path d="M248,68 a8,8 0 0 1 8,-8 h140 a8,8 0 0 1 8,8 v24 h-156 z" fill="#9a6a3a"/>
+  <text x="326.0" y="82" class="t" text-anchor="middle">Bronze</text>
+  <text x="326.0" y="128.0" class="b" text-anchor="middle">1 table</text>
+  <text x="326.0" y="149.0" class="b" text-anchor="middle">38,555,222 rows</text>
+  <text x="326.0" y="170.0" class="b" text-anchor="middle">original JSON text</text>
+  <rect x="438" y="60" width="156" height="136" rx="8" fill="#ffffff" stroke="#c4ccd4" stroke-width="1.2"/>
+  <path d="M438,68 a8,8 0 0 1 8,-8 h140 a8,8 0 0 1 8,8 v24 h-156 z" fill="#6b7681"/>
+  <text x="516.0" y="82" class="t" text-anchor="middle">Silver</text>
+  <text x="516.0" y="128.0" class="b" text-anchor="middle">9 tables</text>
+  <text x="516.0" y="149.0" class="b" text-anchor="middle">33,623,791 rows</text>
+  <text x="516.0" y="170.0" class="b" text-anchor="middle">one row per event</text>
+  <rect x="628" y="60" width="156" height="136" rx="8" fill="#ffffff" stroke="#c4ccd4" stroke-width="1.2"/>
+  <path d="M628,68 a8,8 0 0 1 8,-8 h140 a8,8 0 0 1 8,8 v24 h-156 z" fill="#5f6f7e"/>
+  <text x="706.0" y="82" class="t" text-anchor="middle">Staging</text>
+  <text x="706.0" y="128.0" class="b" text-anchor="middle">77 quality gates</text>
+  <text x="706.0" y="149.0" class="b" text-anchor="middle">before anything</text>
+  <text x="706.0" y="170.0" class="b" text-anchor="middle">is published</text>
+  <rect x="818" y="60" width="156" height="136" rx="8" fill="#ffffff" stroke="#c4ccd4" stroke-width="1.2"/>
+  <path d="M818,68 a8,8 0 0 1 8,-8 h140 a8,8 0 0 1 8,8 v24 h-156 z" fill="#a87f12"/>
+  <text x="896.0" y="82" class="t" text-anchor="middle">Gold</text>
+  <text x="896.0" y="128.0" class="b" text-anchor="middle">6 tables</text>
+  <text x="896.0" y="149.0" class="b" text-anchor="middle">daily metrics and</text>
+  <text x="896.0" y="170.0" class="b" text-anchor="middle">release comparison</text>
+  <path d="M192,424 H210 V128.0 H242" class="a" marker-end="url(#h)"/>
+  <path d="M404,128.0 H432" class="a" marker-end="url(#h)"/>
+  <path d="M594,128.0 H622" class="a" marker-end="url(#h)"/>
+  <path d="M784,128.0 H812" class="a" marker-end="url(#h)"/>
+  <rect x="438" y="290" width="156" height="112" rx="8" fill="#ffffff" stroke="#c4ccd4" stroke-width="1.2"/>
+  <path d="M438,298 a8,8 0 0 1 8,-8 h140 a8,8 0 0 1 8,8 v24 h-156 z" fill="#5f6f7e"/>
+  <text x="516.0" y="312" class="t" text-anchor="middle">Quarantine</text>
+  <text x="516.0" y="356.5" class="b" text-anchor="middle">9 tables for rows</text>
+  <text x="516.0" y="377.5" class="b" text-anchor="middle">without an identity</text>
+  <rect x="628" y="290" width="156" height="112" rx="8" fill="#ffffff" stroke="#c4ccd4" stroke-width="1.2"/>
+  <path d="M628,298 a8,8 0 0 1 8,-8 h140 a8,8 0 0 1 8,8 v24 h-156 z" fill="#5f6f7e"/>
+  <text x="706.0" y="312" class="t" text-anchor="middle">Hour manifest</text>
+  <text x="706.0" y="356.5" class="b" text-anchor="middle">are all 168 source</text>
+  <text x="706.0" y="377.5" class="b" text-anchor="middle">hours complete?</text>
+  <rect x="818" y="290" width="156" height="112" rx="8" fill="#ffffff" stroke="#c4ccd4" stroke-width="1.2"/>
+  <path d="M818,298 a8,8 0 0 1 8,-8 h140 a8,8 0 0 1 8,8 v24 h-156 z" fill="#3b5b7a"/>
+  <text x="896.0" y="312" class="t" text-anchor="middle">Dashboard</text>
+  <text x="896.0" y="356.5" class="b" text-anchor="middle">reads only</text>
+  <text x="896.0" y="377.5" class="b" text-anchor="middle">the Gold tables</text>
+  <path d="M516.0,196 V284" class="a" marker-end="url(#h)"/>
+  <text x="525.0" y="248" class="n" text-anchor="start">rejected</text>
+  <path d="M706.0,290 V202" class="a" marker-end="url(#h)"/>
+  <text x="715.0" y="248" class="n" text-anchor="start">for releases</text>
+  <path d="M896.0,196 V284" class="a" marker-end="url(#h)"/>
+  <path d="M326.0,196 V444 H706.0 V408" class="a" marker-end="url(#h)"/>
+  <text x="318.0" y="425" class="n" text-anchor="end">counts</text>
+  <rect x="248" y="486" width="726" height="64" rx="8" fill="#ffffff" stroke="#c4ccd4" stroke-width="1.2"/>
+  <text x="611.0" y="513" class="bb" text-anchor="middle">Audit</text>
+  <text x="611.0" y="536" class="b" text-anchor="middle">Every Silver and Gold run writes one row with its counts, checks and status</text>
+</svg>
