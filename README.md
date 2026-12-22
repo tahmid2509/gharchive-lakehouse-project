@@ -1,5 +1,7 @@
 # GitHub Activity Lakehouse
 
+[![Checks](https://github.com/tahmid2509/gharchive-lakehouse-project/actions/workflows/ci.yml/badge.svg)](https://github.com/tahmid2509/gharchive-lakehouse-project/actions/workflows/ci.yml)
+
 A batch data pipeline that takes one week of public GitHub activity, 38,555,222 raw JSON events, and turns it into six checked tables and a dashboard. It is built with Python, AWS S3, Databricks, Spark and Delta Lake.
 
 The raw data is messy in ordinary ways: every event type has its own nested structure, some events are delivered twice, some fields are missing, and some values are impossible. The work in this repository is about ending up with numbers that can be trusted and explained. Every run is counted, checked and logged, and every step can be run again without creating duplicates.
@@ -382,6 +384,20 @@ The tests cover the cases that a normal run never shows:
 
 The eight Gold test notebooks passed in Databricks with 1,328 checks in total. For the final audit, each of the 33 checks is made to fail once, on a table that was broken on purpose, to prove that it can.
 
+### Checks on every pull request
+
+GitHub Actions checks every pull request, and `main` again after a merge. The checks need no login and never connect to Databricks or AWS.
+
+| Check | What it finds |
+|---|---|
+| [`check_private_data.py`](tools/check_private_data.py) | Keys, passwords and email addresses, also in the saved output of a notebook |
+| [`check_notebooks.py`](tools/check_notebooks.py) | A damaged notebook, a syntax error, a `%run` that points to nothing |
+| [`run_notebook_tests.py`](tests/local/run_notebook_tests.py) | A wrong result. It runs all 17 test notebooks, unchanged, on open-source Spark and Delta |
+
+A cell that is meant to fail must fail there with the error that the test announces. If it succeeds, the check fails.
+
+Open-source Spark is not the same product as Databricks. A green check shows that the logic is right on the small rows of the tests. The proof on real data is still a run in Databricks.
+
 ## 10. Design decisions
 
 | Decision | Alternative | Why |
@@ -407,7 +423,7 @@ The eight Gold test notebooks passed in Databricks with 1,328 checks in total. F
 - **Bronze was not compared with S3 line by line.** All 168 files are present and were loaded once. The comparison of row counts exists as an option but was not used, because the S3 connection had been removed.
 - **Fixed dates in ingestion.** The week is written in the ingestion script and in the Bronze notebook. Silver and Gold take any date as a parameter.
 - **Bronze skips whole days.** If a load stopped in the middle of a day, that day would have to be deleted from Bronze and loaded again.
-- **The Job is defined in the Databricks workspace**, not in this repository, and the tests are started by hand.
+- **The Job is defined in the Databricks workspace**, not in this repository.
 
 ## 12. Repository layout
 
@@ -416,6 +432,10 @@ The eight Gold test notebooks passed in Databricks with 1,328 checks in total. F
 ├── README.md
 ├── LICENSE
 ├── requirements.txt                     Python packages for the ingestion script
+├── requirements-dev.txt                 Open-source Spark and Delta, for the tests
+├── .github/workflows/ci.yml             The checks of every pull request
+├── tools/                               Checks for notebooks and private data
+├── tests/local/                         Runs the test notebooks without Databricks
 ├── docs/
 │   ├── gold_contracts.md                Rules, columns, gates and measured results of Gold
 │   └── images/                          Dashboard pictures and the data flow diagram
@@ -504,10 +524,17 @@ For the same week, the row counts should be those in this README and in the [con
 
 Open a notebook in one of the `tests/` folders and run it. The tables it copies its columns from must exist first, and the text at the top of the test says which ones. Some cells are meant to fail, because they test failures. The text before such a cell says so. Run the test from the next cell on.
 
+The same tests run on a computer without Databricks. They need Java 17 or 21:
+
+```bash
+pip install -r requirements-dev.txt
+python tests/local/run_notebook_tests.py                # all 17 test notebooks
+python tests/local/run_notebook_tests.py Silver_layer   # only one layer
+```
+
 ## 14. What I would do next
 
 - Define the Job in the repository with a Databricks bundle, so the whole setup can be deployed from code.
-- Run checks on every pull request, starting with the notebooks' syntax and the tests on a local Spark session.
 - Make the dates of the ingestion script and the Bronze notebook parameters, and check Bronze file by file instead of day by day.
 - Mark automated accounts, so that every result can be shown with and without them.
 - Load more weeks, to separate what is typical from what was special about this one.
