@@ -229,6 +229,7 @@ Runs of the Job:
 | Run | Result |
 |---|---|
 | Blank `source_date`, 24 November 2026 (UTC) | 8 Gold audit rows (the manifest, the six tables and the final audit), all `SUCCEEDED` with scope `ALL_DATES` and the seven days. Rows published: G1 700,486, G2 194,627, G3 4,318,172, G4 444,720, G5 108,295, G6 5,000,573, the manifest 168, the final audit 0. The final audit passed 33 of 33 checks with the numbers of section 15. Every Gold table holds 7 days, and the rows and events of 3 February are those of section 15 |
+| Blank `source_date`, 23 December 2026 (UTC), with the Job deployed from the files of this repository | All 19 tasks succeeded, also the final audit, in about one hour. The audit rows were not compared with the run above |
 | `source_date = 2024-02-03`, twice | Not run yet |
 
 ### New days
@@ -238,6 +239,7 @@ Bronze can get any day of 2024 at any time (`Notebooks/Bronze_layer/03_bronze_in
 - **When is a day finished?** When `gold_final_audit` has a row with the status `SUCCEEDED` or `NO_INPUT` for that `source_date`, or for all dates, and that run started after the last Bronze rows of the day were loaded. Every other day in Bronze is open.
 - **Which days does a run take?** The oldest open days, up to the parameter `max_days` of the Bronze notebook (3 when it is blank).
 - **How are they processed?** A second Job, `gharchive_new_days`, runs the Bronze notebook and then starts `gharchive_lakehouse` once per day, one after the other. Two runs at the same time would share the staging copies.
+- **When does it run?** When somebody starts it, or every day at 08:00 in Dhaka once the schedule is switched on. It is off by default, see [the daily schedule](daily_schedule.md). A scheduled run always passes one date to Silver and Gold, so it never processes the whole history.
 - **What a run costs.** The daily tables rebuild only the days of that source date. G5 and the manifest are rebuilt completely each time, and the final audit always reads the whole tables for its key checks.
 - **Days do not have to follow each other.** The manifest expects every hour from the first to the last source date, so the days in between are in it with 24 hours that are not complete. A release whose window touches such an hour has no row in G5. It is counted as `WINDOW_NOT_COVERED`. When the missing day is loaded later, G5 adds the release.
 
@@ -1603,3 +1605,4 @@ The medians in this table are estimates from the profiling run. The Gold tables 
 | 2026-11-24 | Steps 12 and 13 of the Gold plan. Section 6, "The Job": the nine Gold tasks of the Job and what they wait for, and the first Job run for all dates (every Gold task `SUCCEEDED`, final audit 33 of 33). Status row. The README has a Gold section. No rule changed. |
 | 2026-12-23 | New days. Section 6, "New days": Bronze compares the files in S3 with its own files and loads any day of 2024, when a day counts as finished, and one Silver and Gold run per new day. Section 8: the S3 connection is needed again for the Bronze ingestion, and `check_s3` stays blank because of its cost. No rule and no column of a Gold table changed. |
 | 2026-12-23 | The Jobs as files. Section 6: `gharchive_lakehouse` and `gharchive_new_days` are defined in `resources/` and deployed from there. The 19 tasks and what they wait for are the same as before. No rule changed. |
+| 2026-12-23 | The daily schedule, switched off. Section 6: when `gharchive_new_days` runs, and the full run of the deployed Job. Both Jobs have a time limit. No rule changed. |

@@ -24,6 +24,9 @@ resources:
       queue:
         enabled: true
 
+      # A run that hangs is stopped after 6 hours. All seven days of the first week took one hour.
+      timeout_seconds: 21600
+
       tasks:
         # ---------------------------------------------------------------- Silver
         - task_key: setup_silver_audit_table

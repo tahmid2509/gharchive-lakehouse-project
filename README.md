@@ -6,7 +6,7 @@ A batch data pipeline that takes one week of public GitHub activity, 38,555,222 
 
 The raw data is messy in ordinary ways: every event type has its own nested structure, some events are delivered twice, some fields are missing, and some values are impossible. The work in this repository is about ending up with numbers that can be trusted and explained. Every run is counted, checked and logged, and every step can be run again without creating duplicates.
 
-The results below are for the first week that was loaded, 1 to 7 February 2024. The pipeline is not tied to that week. It looks in S3 for files of any date in 2024 and processes the days that are not in Databricks yet.
+The results below are for the first week that was loaded, 1 to 7 February 2024. The pipeline is not tied to that week. It looks in S3 for files of any date in 2024 and processes the days that are not in Databricks yet. A daily schedule for this is part of the repository and is switched off.
 
 ![Dashboard overview: 33.62 million events, 2.71 million repositories, events per day and share by kind](docs/images/dashboard_overview.png)
 
@@ -187,11 +187,14 @@ The other 4,931,346 Bronze rows are of six types that no question needs: CreateE
 
 [`src/ingestion/ingest_to_s3.py`](src/ingestion/ingest_to_s3.py) copies the files of the dates you choose, hour by hour. It accepts any date in 2024.
 
-- It first asks S3 whether the file is already there. If it is, the file is skipped, so the script can be stopped and started again.
+- It first asks S3 which files are already there and copies only the missing ones, so the script can be stopped and started again.
+- With `--max-days 1` it copies only the oldest day that is not complete. The daily run uses this.
 - It downloads in chunks of 8 MB, so an archive file is never held in memory as a whole.
-- It deletes the local copy after the upload, and also removes a half-downloaded file after an error. One failed hour does not stop the others. The summary at the end counts uploaded, skipped and failed files, and names the failed ones.
+- It deletes the local copy after the upload, and also removes a half-downloaded file after an error. One failed hour does not stop the others. The summary at the end counts uploaded and failed files, and names the failed ones.
 - It compares the size of the download with the size the server announced, so a file that was cut off is never uploaded.
 - The files are stored by date and hour: `raw/github/year=2024/month=02/day=01/hour=00/2024-02-01-0.json.gz`.
+
+It runs on your own computer or on GitHub's computers, with the workflow [`load_files.yml`](.github/workflows/load_files.yml).
 
 ### Bronze: keep what arrived
 
@@ -382,6 +385,28 @@ flowchart LR
 
 A day counts as finished only when the final Gold audit passed for it after its last file was loaded. So a day comes back in the next run when Silver or Gold failed, when the daily compute limit stopped the run, or when a missing hour arrived in the meantime. The days run one after the other, because two runs would share the staging tables.
 
+### Every day
+
+The files are from 2024, but the pipeline can work like a live one and receive one more day of data every day.
+
+```mermaid
+flowchart LR
+    GH["GitHub Actions, 06:17<br/>load_files.yml<br/>copies the next missing day"]
+    S3[("AWS S3")]
+    DB["Databricks, 08:00<br/>gharchive_new_days<br/>loads and processes it"]
+
+    GH --> S3
+    S3 --> DB
+```
+
+The times are for Dhaka. The two parts are not connected to each other. The Job looks at the files in S3 and not at the clock, so when GitHub is late, the day is processed one day later and nothing is lost.
+
+- **The schedule is switched off.** GitHub needs two variables with the first and the last date, and the Job file says `PAUSED`. So no day is loaded by accident, and there is always a last day.
+- **No AWS key is stored in GitHub.** GitHub proves to AWS that a run belongs to the `main` branch of this repository, and AWS gives it a login for one hour. This login can list the file names and write files under `raw/github/`. It cannot read or delete them.
+- **When a run fails,** Databricks sends an email, and the next run takes the same day again. A run that hangs is stopped by a time limit.
+
+[The daily schedule](docs/daily_schedule.md) has the setup, a test that copies no data, and the way to switch it on and off.
+
 ### Parameters and reruns
 
 All notebooks that write a Silver or Gold table take the same three parameters:
@@ -400,6 +425,7 @@ All notebooks that write a Silver or Gold table take the same three parameters:
 - After the run for all dates, each Silver table had as many rows as different event IDs, and the counts of all nine runs reconciled.
 - Each daily Gold table was built for 3 February alone and then for the whole week. The values of 3 February were the same both times.
 - The full Job ran for all dates on 24 November 2026. Every Gold task succeeded, and the final audit passed 33 of 33 checks.
+- The Job was deployed from the files of this repository and ran for all dates again on 23 December 2026. All 19 tasks succeeded, in about one hour.
 
 ## 9. Testing
 
@@ -425,7 +451,7 @@ In Databricks, the Bronze test passed with 58 checks and the eight Gold tests wi
 
 ### Checks on every pull request
 
-GitHub Actions checks every pull request, and `main` again after a merge. The checks need no login and never connect to Databricks or AWS.
+GitHub Actions checks every pull request, and `main` again after a merge. The checks need no login and never connect to Databricks or AWS. Only the workflow that copies files to S3 can log in to AWS, and it never runs for a pull request.
 
 | Check | What it finds |
 |---|---|
@@ -455,6 +481,9 @@ Open-source Spark is not the same product as Databricks. A green check shows tha
 | Compare S3 with Bronze by file name | A list of dates in the code, or the last loaded date | Any day of 2024 can be added in any order, and an hour that was missing is found later |
 | Continue when S3 cannot be reached | Stop the run | The data in Bronze is still good, and days that wait for Silver and Gold can be finished. The error is printed and stays in the audit table |
 | Jobs in files, deployed with a button in Databricks | Build the Jobs by hand, or let GitHub deploy them | Files can be reviewed, compared and rebuilt. An automatic deployment without a stored token needs the Databricks account console, which the free edition does not have. A personal token in GitHub would open the whole workspace |
+| GitHub copies the files, Databricks processes them | One Job that does both | The free edition of Databricks limits which internet addresses a notebook can reach |
+| A login for one hour, given to one branch | An AWS key stored in GitHub | A stored key works for everybody who gets it, until somebody deletes it |
+| Two separate schedules that meet in S3 | GitHub starts the Job in Databricks | GitHub would need a Databricks token. The Job finds new files by itself, so it does not have to be told |
 | One Silver and Gold run per new day | Process all of Bronze again | The work of a run depends on the new data and not on everything that was loaded before |
 
 ## 11. Limits
@@ -467,7 +496,7 @@ Open-source Spark is not the same product as Databricks. A green check shows tha
 - **One thin hour.** On 5 February from about 19:24 to 20:00 UTC the source has far fewer events than usual.
 - **Bronze was not compared with S3 line by line.** All 168 files are present and were loaded once. The comparison of row counts exists as an option but was not used, because it reads every raw file again.
 - **A file is known by its name.** If a file in S3 is replaced by another one with the same name, Bronze keeps the rows of the first one.
-- **Copying from GH Archive to S3 is started by hand.** Everything after S3 finds its own dates.
+- **The daily schedule has not run yet.** It is switched off. The script was tested with a pretended S3, and the Jobs were deployed and started by hand.
 - **Deploying is a step by hand.** After a merge, somebody has to press Deploy in Databricks. Until then the Jobs run the previous version.
 - **There is one environment.** A test uses its own schema, but there is no second workspace in which the whole pipeline runs before it reaches the real tables.
 
@@ -479,7 +508,9 @@ Open-source Spark is not the same product as Databricks. A green check shows tha
 ├── LICENSE
 ├── requirements.txt                     Python packages for the ingestion script
 ├── requirements-dev.txt                 Open-source Spark and Delta, for the tests
-├── .github/workflows/ci.yml             The checks of every pull request
+├── .github/workflows/
+│   ├── ci.yml                           The checks of every pull request
+│   └── load_files.yml                   Copies files to S3, with a button or every day
 ├── databricks.yml                       What Databricks deploys from this repository
 ├── resources/                           The two Jobs
 ├── tools/                               Checks for notebooks, Jobs and private data
@@ -488,6 +519,7 @@ Open-source Spark is not the same product as Databricks. A green check shows tha
 │   └── unit/                            Tests of the ingestion script
 ├── docs/
 │   ├── gold_contracts.md                Rules, columns, gates and measured results of Gold
+│   ├── daily_schedule.md                Setup of the daily runs, and how to switch them on
 │   └── images/                          Dashboard pictures and the data flow diagram
 ├── src/ingestion/
 │   ├── ingest_to_s3.py                  GH Archive to S3, for the dates you choose
@@ -539,7 +571,9 @@ python src/ingestion/ingest_to_s3.py --start-date 2024-03-15 --bucket your-bucke
 
 One day is about 1.4 to 2.9 GB. The end date is included.
 
-The AWS user needs `s3:ListBucket` on the bucket, and `s3:GetObject` and `s3:PutObject` on its files. Without `s3:ListBucket`, S3 answers "forbidden" instead of "not found" for a file that does not exist yet, and the script counts it as failed.
+The AWS user needs `s3:ListBucket` on the bucket, and `s3:PutObject` and `s3:AbortMultipartUpload` on its files.
+
+The same script also runs on GitHub's computers, with a button and without a key on your computer. [The daily schedule](docs/daily_schedule.md) explains the setup.
 
 ### Step 2: Load Bronze
 
@@ -564,6 +598,8 @@ After a change in the repository, switch the Git folder to `main`, pull, and pre
 **For the data that is already in Bronze,** run `gharchive_lakehouse`. Leave `source_date` blank to process everything, or enter one date.
 
 **For new days,** copy more dates to S3 with the script of step 1 and run `gharchive_new_days`. It loads up to three days and runs `gharchive_lakehouse` once for each of them. When S3 has more new days, run it again until `open_days_left` in the audit table is 0.
+
+**Every day by itself:** follow [the daily schedule](docs/daily_schedule.md).
 
 The notebooks also work by hand, in this order:
 
@@ -609,8 +645,8 @@ python -m unittest discover -s tests/unit               # the ingestion script
 
 ## 14. What I would do next
 
-- Run the search for new days on a schedule.
 - Add a date filter to the dashboard, so that it can show more than the first week.
+- Switch on the daily schedule after that.
 - Mark automated accounts, so that every result can be shown with and without them.
 - Load more weeks of 2024, to separate what is typical from what was special about this one.
 

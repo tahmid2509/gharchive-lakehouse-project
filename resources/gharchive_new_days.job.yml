@@ -17,10 +17,26 @@ resources:
         - name: run_id
           default: "{{job.run_id}}"
 
+      # Every day at 08:00 in Dhaka, about two hours after GitHub copied a new day to S3
+      # (.github/workflows/load_files.yml). The schedule is off. To switch it on, change
+      # PAUSED to UNPAUSED here and deploy. docs/daily_schedule.md has all steps.
+      schedule:
+        quartz_cron_expression: "0 0 8 * * ?"
+        timezone_id: Asia/Dhaka
+        pause_status: PAUSED
+
+      # Databricks writes to the person who deployed the Job when a run fails.
+      email_notifications:
+        on_failure:
+          - ${workspace.current_user.userName}
+
       # Two runs would both see a file as missing and load it twice.
       max_concurrent_runs: 1
       queue:
         enabled: true
+
+      # A run that hangs is stopped after 8 hours. The next run takes the same day again.
+      timeout_seconds: 28800
 
       tasks:
         - task_key: bronze_ingestion
