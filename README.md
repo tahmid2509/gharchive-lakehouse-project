@@ -6,6 +6,8 @@ A batch data pipeline that takes one week of public GitHub activity, 38,555,222 
 
 The raw data is messy in ordinary ways: every event type has its own nested structure, some events are delivered twice, some fields are missing, and some values are impossible. The work in this repository is about ending up with numbers that can be trusted and explained. Every run is counted, checked and logged, and every step can be run again without creating duplicates.
 
+The results below are for the first week that was loaded, 1 to 7 February 2024. The pipeline is not tied to that week. It looks in S3 for files of any date in 2024 and processes the days that are not in Databricks yet.
+
 ![Dashboard overview: 33.62 million events, 2.71 million repositories, events per day and share by kind](docs/images/dashboard_overview.png)
 
 This is the first of four dashboard pages. The other three are under [Results](#2-results).
@@ -18,8 +20,8 @@ This is the first of four dashboard pages. The other three are under [Results](#
 | **Volume** | 38,555,222 raw events, 33,623,791 cleaned events of nine types, 2,713,169 repositories |
 | **Output** | Nine Silver tables, six Gold tables, one dashboard |
 | **Tools** | Python (`requests`, `boto3`), AWS S3, Databricks (Unity Catalog, Jobs, AI/BI dashboard), PySpark, Spark SQL, Delta Lake |
-| **Orchestration** | One Databricks Job with 19 notebook tasks |
-| **Checks** | 77 named quality gates in the six Gold tables, a final audit of 33 checks, 17 test notebooks |
+| **Orchestration** | One Databricks Job with 19 notebook tasks for Silver and Gold, and a small Job that looks for new days and starts it once per day |
+| **Checks** | 77 named quality gates in the six Gold tables, a final audit of 33 checks, 18 test notebooks |
 | **Result of the full run** | All 33 audit checks passed on the full week |
 
 **Where to start reading**
@@ -183,21 +185,35 @@ The other 4,931,346 Bronze rows are of six types that no question needs: CreateE
 
 ### Ingestion: GH Archive to S3
 
-[`src/ingestion/ingest_to_s3.py`](src/ingestion/ingest_to_s3.py) goes through the 168 hours one by one.
+[`src/ingestion/ingest_to_s3.py`](src/ingestion/ingest_to_s3.py) copies the files of the dates you choose, hour by hour. It accepts any date in 2024.
 
 - It first asks S3 whether the file is already there. If it is, the file is skipped, so the script can be stopped and started again.
 - It downloads in chunks of 8 MB, so an archive file is never held in memory as a whole.
-- It deletes the local copy after the upload, and also removes a half-downloaded file after an error. One failed hour does not stop the others. The summary at the end counts uploaded, skipped and failed files.
+- It deletes the local copy after the upload, and also removes a half-downloaded file after an error. One failed hour does not stop the others. The summary at the end counts uploaded, skipped and failed files, and names the failed ones.
+- It compares the size of the download with the size the server announced, so a file that was cut off is never uploaded.
 - The files are stored by date and hour: `raw/github/year=2024/month=02/day=01/hour=00/2024-02-01-0.json.gz`.
 
 ### Bronze: keep what arrived
 
-[`03_bronze_ingestion`](Notebooks/Bronze_layer/03_bronze_ingestion.ipynb) loads S3 into `bronze.github_events_raw`, one day at a time.
+[`03_bronze_ingestion`](Notebooks/Bronze_layer/03_bronze_ingestion.ipynb) loads the files that are in S3 but not yet in `bronze.github_events_raw`. No date is written into the code.
+
+1. **List the files of 2024 in S3.** Only the names are read, not the content.
+2. **Compare them with Bronze, file by file.** Every Bronze row has the name of its file, so a file that was loaded once is never loaded again, and an hour that arrives late is loaded alone.
+3. **Load the oldest open days**, one write per day, at most three days per run. The limit is a parameter. It is there because the free edition of Databricks has a daily limit for compute.
+4. **Tell the Job which days Silver and Gold have to process.** These are the new days, and also days that an earlier run loaded but did not finish.
+
+What happens when something is wrong:
+
+| Situation | What the notebook does |
+|---|---|
+| S3 cannot be reached | It prints the error and continues with the data that is already in Bronze |
+| S3 cannot be reached and Bronze is empty | It stops with an error, because there is nothing to continue with |
+| A file is damaged | Its day is not loaded and leaves no rows behind. The other days continue, and the next run tries that day again |
+| A day has fewer than 24 files | The files that exist are loaded, with a warning. The manifest marks the other hours as not complete |
 
 - **The JSON is stored as text and is not parsed.** If a parsing rule changes later, Silver can be rebuilt from Bronze without reading S3 again.
 - Each row also has the full file path, the file name, the source date and the load time, so every number can be traced back to one file.
-- After each day the notebook checks that 24 files arrived. After the last day it checks that there are 168 files.
-- A day that is already in Bronze is skipped.
+- Every run writes one row to `audit.bronze_pipeline_runs`, with its status, the files it found and the days it loaded.
 
 ### Silver: make single events correct
 
@@ -267,9 +283,9 @@ Every rule, column and expected value of the Gold layer is written down in [`doc
 
 | Step | What is checked | If it fails |
 |---|---|---|
-| S3 to Bronze | 24 files per day, 168 in total | The notebook prints a warning with the number of files it found. The manifest below then marks the hour as not complete |
+| S3 to Bronze | Every file of 2024 in S3 is in Bronze, and every loaded day has 24 files | A missing file is loaded by the next run. A day with fewer files gives a warning, and the manifest below marks the hour as not complete |
 | Bronze to Silver | Identity fields, casts, impossible values, column contract, two independent row counts | Bad rows go to quarantine. A wrong count stops the task |
-| Bronze to manifest | Every one of the 168 hours has its file in Bronze, with at least one row | Releases whose windows touch a missing hour are left out and counted |
+| Bronze to manifest | Every hour from the first to the last day has its file in Bronze, with at least one row | Releases whose windows touch a missing hour are left out and counted |
 | Silver to Gold | 77 named gates in the six tables: unique keys, no NULL counts, parts that add up to their total, percentages between 0 and 100, event totals equal to Silver | Nothing is published, and the audit row names the failed gate |
 | After Gold | A final audit of 33 checks: 12 on the keys, 12 of Gold against Silver, 9 of Gold tables against each other | The Job fails |
 
@@ -346,6 +362,26 @@ The other ten tasks are the Silver setup and the nine Silver notebooks. Each Sil
 
 </details>
 
+### New days
+
+A second, small Job looks for new days and starts the Job above once for each of them.
+
+```mermaid
+flowchart LR
+    BR["bronze_ingestion<br/>03_bronze_ingestion<br/>finds and loads new files"]
+    IF{"is_there_a_day<br/>date_count > 0 ?"}
+    FE["one_run_per_day<br/>starts gharchive_lakehouse<br/>with source_date = that day"]
+    EN["Nothing to do"]
+
+    BR --> IF
+    IF -- yes --> FE
+    IF -- no --> EN
+```
+
+A day counts as finished only when the final Gold audit passed for it after its last file was loaded. So a day comes back in the next run when Silver or Gold failed, when the daily compute limit stopped the run, or when a missing hour arrived in the meantime. The days run one after the other, because two runs would share the staging tables.
+
+### Parameters and reruns
+
 All notebooks that write a Silver or Gold table take the same three parameters:
 
 | Parameter | Meaning |
@@ -354,7 +390,7 @@ All notebooks that write a Silver or Gold table take the same three parameters:
 | `test_schema` | Blank uses the production tables. A name such as `test_gold_g2` sends every read and write to that schema |
 | `run_id` | The Job passes `{{job.run_id}}`, so every audit row can be matched to a Job run |
 
-**What a rerun does.** Silver inserts only events that are not there yet. Gold replaces whole days. So a failed run is repaired by starting it again, and there is nothing to clean up first.
+**What a rerun does.** Bronze loads only files that are not there yet. Silver inserts only events that are not there yet. Gold replaces whole days. So a failed run is repaired by starting it again, and there is nothing to clean up first.
 
 **What was shown on the real data**
 
@@ -365,7 +401,7 @@ All notebooks that write a Silver or Gold table take the same three parameters:
 
 ## 9. Testing
 
-Each Silver and Gold table has its own test notebook: nine for Silver, and eight for Gold, which include the manifest and the final audit. They all work the same way:
+There are 18 test notebooks: one for the Bronze ingestion, nine for Silver, and eight for Gold, which include the manifest and the final audit. They all work the same way:
 
 1. Create a separate schema whose name starts with `test_`.
 2. Insert a few hand-made rows whose correct result was worked out by hand.
@@ -378,6 +414,7 @@ The tests cover the cases that a normal run never shows:
 - Missing, invalid and impossible values, and events that arrive twice
 - A second run, which must change nothing
 - An event that arrives late, and an event that is removed
+- S3 that cannot be reached, with and without data in Bronze, a damaged file, and a file of another year
 - A quality gate that fails, after which the Gold table must be unchanged
 - A write that fails halfway, and the run that recovers from it
 - Invalid parameters, which must stop the notebook before it writes
@@ -392,7 +429,8 @@ GitHub Actions checks every pull request, and `main` again after a merge. The ch
 |---|---|
 | [`check_private_data.py`](tools/check_private_data.py) | Keys, passwords and email addresses, also in the saved output of a notebook |
 | [`check_notebooks.py`](tools/check_notebooks.py) | A damaged notebook, a syntax error, a `%run` that points to nothing |
-| [`run_notebook_tests.py`](tests/local/run_notebook_tests.py) | A wrong result. It runs all 17 test notebooks, unchanged, on open-source Spark and Delta |
+| [`run_notebook_tests.py`](tests/local/run_notebook_tests.py) | A wrong result. It runs all 18 test notebooks, unchanged, on open-source Spark and Delta |
+| [`test_ingest_to_s3.py`](tests/unit/test_ingest_to_s3.py) | A mistake in the ingestion script. It uses a pretended S3 and pretended downloads |
 
 A cell that is meant to fail must fail there with the error that the test announces. If it succeeds, the check fails.
 
@@ -411,19 +449,22 @@ Open-source Spark is not the same product as Databricks. A green check shows tha
 | Staging copy and gates before publishing | Check after writing | A wrong result never replaces a good table |
 | A manifest of source hours for G5 | Trust the first and last timestamp | One missing hour would compare 23 hours with 24, and nobody would notice |
 | Gold tables without partitions | Partition by day | With seven days and about 5 million rows at most, partitions would add work and no benefit |
-| Remove the S3 connection after loading | Keep it open | Nothing can read the bucket by accident and add cost. The price is that Bronze can no longer be compared with the raw files |
+| Compare S3 with Bronze by file name | A list of dates in the code, or the last loaded date | Any day of 2024 can be added in any order, and an hour that was missing is found later |
+| Continue when S3 cannot be reached | Stop the run | The data in Bronze is still good, and days that wait for Silver and Gold can be finished. The error is printed and stays in the audit table |
+| One Silver and Gold run per new day | Process all of Bronze again | The work of a run depends on the new data and not on everything that was loaded before |
 
 ## 11. Limits
 
-- **One week of data.** Nothing here says how a repository behaves over months.
+- **The results shown here are one week.** Nothing here says how a repository behaves over months.
+- **Only 2024.** In October 2025 GitHub removed many fields from its public events, for example the merge time of a pull request and the number of commits in a push. The tables need these fields.
 - **Bots are included.** Many of the most active accounts are automation, also under ordinary names, so a filter on `[bot]` would not remove them all.
 - **Many small rows.** Between 59% and 77% of the rows of the daily Gold tables are built from one or two events. A share on such a row is correct but says little. The count columns are there to filter by.
 - **Stars are only additions.** GitHub publishes an event for a new star, not for a removed one.
 - **One thin hour.** On 5 February from about 19:24 to 20:00 UTC the source has far fewer events than usual.
-- **Bronze was not compared with S3 line by line.** All 168 files are present and were loaded once. The comparison of row counts exists as an option but was not used, because the S3 connection had been removed.
-- **Fixed dates in ingestion.** The week is written in the ingestion script and in the Bronze notebook. Silver and Gold take any date as a parameter.
-- **Bronze skips whole days.** If a load stopped in the middle of a day, that day would have to be deleted from Bronze and loaded again.
-- **The Job is defined in the Databricks workspace**, not in this repository.
+- **Bronze was not compared with S3 line by line.** All 168 files are present and were loaded once. The comparison of row counts exists as an option but was not used, because it reads every raw file again.
+- **A file is known by its name.** If a file in S3 is replaced by another one with the same name, Bronze keeps the rows of the first one.
+- **Copying from GH Archive to S3 is started by hand.** Everything after S3 finds its own dates.
+- **The Jobs are defined in the Databricks workspace**, not in this repository.
 
 ## 12. Repository layout
 
@@ -435,19 +476,22 @@ Open-source Spark is not the same product as Databricks. A green check shows tha
 ├── requirements-dev.txt                 Open-source Spark and Delta, for the tests
 ├── .github/workflows/ci.yml             The checks of every pull request
 ├── tools/                               Checks for notebooks and private data
-├── tests/local/                         Runs the test notebooks without Databricks
+├── tests/
+│   ├── local/                           Runs the test notebooks without Databricks
+│   └── unit/                            Tests of the ingestion script
 ├── docs/
 │   ├── gold_contracts.md                Rules, columns, gates and measured results of Gold
 │   └── images/                          Dashboard pictures and the data flow diagram
 ├── src/ingestion/
-│   ├── ingest_to_s3.py                  GH Archive to S3, 168 files
+│   ├── ingest_to_s3.py                  GH Archive to S3, for the dates you choose
 │   └── download_one_file.py             First small trial, not part of the pipeline
 └── Notebooks/
     ├── Bronze_layer/
     │   ├── 01_s3_connection_test        First look at the files in S3
     │   ├── 02_creating_catalog_...      Catalog and schemas
-    │   ├── 03_bronze_ingestion          S3 to the Bronze table
-    │   └── 04_bronze_schema_profiling   Which event types and fields exist
+    │   ├── 03_bronze_ingestion          Finds new files in S3 and loads them
+    │   ├── 04_bronze_schema_profiling   Which event types and fields exist
+    │   └── tests/                       One test notebook
     ├── Silver_layer/
     │   ├── 00_silver_data_profiling     Measurements the Silver rules are based on
     │   ├── 01 to 09                     One notebook per event type
@@ -479,20 +523,25 @@ source .venv/bin/activate        # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 ```
 
-Set `BUCKET_NAME` in `src/ingestion/ingest_to_s3.py` to your own bucket. Give your AWS credentials to `boto3` in the usual way, for example with `aws configure`. Do not write them into a file of this repository. Then run:
+Give your AWS credentials to `boto3` in the usual way, for example with `aws configure`. Do not write them into a file of this repository. Then choose the dates and name your bucket:
 
 ```bash
-python src/ingestion/ingest_to_s3.py
+python src/ingestion/ingest_to_s3.py --start-date 2024-02-01 --end-date 2024-02-07 --bucket your-bucket
+python src/ingestion/ingest_to_s3.py --start-date 2024-03-15 --bucket your-bucket      # one day
 ```
+
+One day is about 1.4 to 2.9 GB. The end date is included.
 
 The AWS user needs `s3:ListBucket` on the bucket, and `s3:GetObject` and `s3:PutObject` on its files. Without `s3:ListBucket`, S3 answers "forbidden" instead of "not found" for a file that does not exist yet, and the script counts it as failed.
 
 ### Step 2: Load Bronze
 
 1. Add this repository to Databricks as a Git folder.
-2. Create a Unity Catalog external location that can read your bucket.
+2. Create a Unity Catalog external location that can read your bucket. Read access is enough.
 3. Run the first two cells of `02_creating_catalog_and_building`. They create the catalog and the schemas.
-4. Set `RAW_BASE_PATH` in `03_bronze_ingestion` to your bucket and run the notebook. It should end with 168 source files.
+4. Set `S3_BASE_PATH` in `03_bronze_ingestion` to your bucket and run the notebook. It loads at most three days per run. Set the parameter `max_days` to load more, for example `7` for the first week.
+
+The table at the end of the notebook shows the days in Bronze with their files and events.
 
 ### Step 3: Build Silver and Gold
 
@@ -501,11 +550,26 @@ Run the notebooks by hand in this order, or create a Job with the tasks of [sect
 1. `Silver_layer/11_silver_audit_table`, then `01` to `09` in any order
 2. `Gold_layer/08_gold_audit_table`, then `07_source_hour_manifest`, then `01` to `06`, and `09_gold_final_audit` last
 
-Leave `source_date` blank to process the whole week. For a Job, use serverless or cluster compute for the tasks. A SQL warehouse cannot run the Python cells. Allow only one run of the Job at a time, because two runs would share the staging tables.
+Leave `source_date` blank to process everything that is in Bronze. For a Job, use serverless or cluster compute for the tasks. A SQL warehouse cannot run the Python cells. Allow only one run of the Job at a time, because two runs would share the staging tables.
 
-### Step 4: Check the run
+### Step 4: Add more days
+
+Copy more dates to S3 with the script of step 1. Then create a second Job that finds and processes them:
+
+1. **Task `bronze_ingestion`**, type Notebook: `03_bronze_ingestion`, with the parameter `run_id` = `{{job.run_id}}`.
+2. **Task `is_there_a_day`**, type If/else condition, after the first task: `{{tasks.bronze_ingestion.values.date_count}}` `>` `0`.
+3. **Task `one_run_per_day`**, type For each, after the "true" side of the condition. Inputs: `{{tasks.bronze_ingestion.values.dates_to_process}}`. Concurrency: 1. The task to loop over has the type Run Job. It runs the Job of step 3 with the parameter `source_date` = `{{input}}`.
+
+Allow only one run at a time here too. When S3 has more new days than `max_days`, start the Job again until `open_days_left` in the audit table is 0.
+
+### Step 5: Check the run
 
 ```sql
+-- Bronze: which days were loaded, and whether S3 could be read
+SELECT run_started_at, status, files_in_s3, files_loaded, dates_loaded, dates_to_process, open_days_left
+FROM github_lakehouse.audit.bronze_pipeline_runs
+ORDER BY run_started_at DESC;
+
 -- Silver: every row should say SUCCEEDED and true
 SELECT pipeline_name, status, bronze_input_rows, duplicate_rows_removed,
        silver_rows_inserted, quarantine_rows_inserted, reconciliation_passed
@@ -518,7 +582,7 @@ FROM github_lakehouse.audit.gold_pipeline_runs
 ORDER BY run_finished_at DESC;
 ```
 
-For the same week, the row counts should be those in this README and in the [contract](docs/gold_contracts.md#18-measured-facts).
+For the first week, the row counts should be those in this README and in the [contract](docs/gold_contracts.md#18-measured-facts).
 
 ### Run the tests
 
@@ -528,16 +592,20 @@ The same tests run on a computer without Databricks. They need Java 17 or 21:
 
 ```bash
 pip install -r requirements-dev.txt
-python tests/local/run_notebook_tests.py                # all 17 test notebooks
+python tests/local/run_notebook_tests.py                # all 18 test notebooks
 python tests/local/run_notebook_tests.py Silver_layer   # only one layer
+
+pip install -r requirements.txt
+python -m unittest discover -s tests/unit               # the ingestion script
 ```
 
 ## 14. What I would do next
 
-- Define the Job in the repository with a Databricks bundle, so the whole setup can be deployed from code.
-- Make the dates of the ingestion script and the Bronze notebook parameters, and check Bronze file by file instead of day by day.
+- Define the Jobs in the repository with a Databricks bundle, so the whole setup can be deployed from code.
+- Run the search for new days on a schedule.
+- Add a date filter to the dashboard, so that it can show more than the first week.
 - Mark automated accounts, so that every result can be shown with and without them.
-- Load more weeks, to separate what is typical from what was special about this one.
+- Load more weeks of 2024, to separate what is typical from what was special about this one.
 
 ## 15. Data source and license
 

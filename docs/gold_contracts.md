@@ -231,6 +231,16 @@ Runs of the Job:
 | Blank `source_date`, 24 November 2026 (UTC) | 8 Gold audit rows (the manifest, the six tables and the final audit), all `SUCCEEDED` with scope `ALL_DATES` and the seven days. Rows published: G1 700,486, G2 194,627, G3 4,318,172, G4 444,720, G5 108,295, G6 5,000,573, the manifest 168, the final audit 0. The final audit passed 33 of 33 checks with the numbers of section 15. Every Gold table holds 7 days, and the rows and events of 3 February are those of section 15 |
 | `source_date = 2024-02-03`, twice | Not run yet |
 
+### New days
+
+Bronze can get any day of 2024 at any time (`Notebooks/Bronze_layer/03_bronze_ingestion`). Silver and Gold then run for that day only, with `source_date`. The rules and columns of the Gold tables do not change.
+
+- **When is a day finished?** When `gold_final_audit` has a row with the status `SUCCEEDED` or `NO_INPUT` for that `source_date`, or for all dates, and that run started after the last Bronze rows of the day were loaded. Every other day in Bronze is open.
+- **Which days does a run take?** The oldest open days, up to the parameter `max_days` of the Bronze notebook (3 when it is blank).
+- **How are they processed?** A second Job runs the Bronze notebook and then starts `gharchive_lakehouse` once per day, one after the other. Two runs at the same time would share the staging copies.
+- **What a run costs.** The daily tables rebuild only the days of that source date. G5 and the manifest are rebuilt completely each time, and the final audit always reads the whole tables for its key checks.
+- **Days do not have to follow each other.** The manifest expects every hour from the first to the last source date, so the days in between are in it with 24 hours that are not complete. A release whose window touches such an hour has no row in G5. It is counted as `WINDOW_NOT_COVERED`. When the missing day is loaded later, G5 adds the release.
+
 The run ID in the audit rows is the number of the Job run, so the parameter `run_id = {{job.run_id}}` works.
 
 ## 7. The Gold audit table
@@ -344,9 +354,10 @@ What follows from it:
 - The counts of every daily Gold table (G1, G2, G3, G4, G6) are slightly low for 5 February, because most events from about 19:24 to 20:00 UTC are missing.
 - In G5 a window that covers this hour is slightly low. See section 13, "How to read it".
 
-**Why the S3 comparison is not used.** After the seven days were loaded into Bronze, the S3 connection was removed from Databricks on purpose. Without it, nothing can read the bucket by accident and add to the bill. So the raw files cannot be read from Databricks any more, and that is intended.
+**Why the S3 comparison was not used.** After the seven days were loaded into Bronze, the S3 connection was removed from Databricks on purpose. Without it, nothing can read the bucket by accident and add to the bill. So the raw files cannot be read from Databricks any more, and that is intended.
 
-- `check_s3` stays blank in this project, in manual runs and in the Job.
+- Since 23 December 2026 the Bronze ingestion looks in S3 for new days, so it needs a connection again, with read access only. When there is none, it says so and continues with the data in Bronze.
+- `check_s3` still stays blank in this project, in manual runs and in the Job. It would read the content of every raw file again, which costs time and money for all days that were ever loaded.
 - Every hour has the evidence level `BRONZE_ONLY`. The columns `s3_file_found`, `s3_line_count` and `counts_match` are NULL.
 - The run of 15 November 2026 was made with `check_s3 = yes`. S3 answered `Forbidden`, the notebook printed its warning and went on, as designed. Its audit row has `s3_check_requested` 1 and `s3_check_done` 0.
 - What the manifest rests on: all 168 files are in Bronze, each loaded once, and the Bronze ingestion checked 24 of 24 files on each day while the connection still existed.
@@ -1590,3 +1601,4 @@ The medians in this table are estimates from the profiling run. The Gold tables 
 | 2026-11-23 | Step 11, the final Gold audit. Section 15: the name of each check in `failed_checks`, one more check (each kind column of G6 against its Silver table), the rows of each daily table against the repository-days of Silver, how G5 is added up from its last successful run, how the tables are joined, which checks always read whole tables, `NO_INPUT`, the content of the audit row, what is expected on the real week, and what `SUCCEEDED` does not prove. Rule 1 and section 7: the audit reads the Gold tables and writes its row with `gold_table` NULL. Section 16: what the test of the audit proves. |
 | 2026-11-23 | First runs of the final Gold audit in Databricks. Status and section 15: the test notebook passed (13 of 13 sections, 176 checks), and the runs with and without a source date passed all 33 checks and met every expected value. Section 15 has the results on the real week |
 | 2026-11-24 | Steps 12 and 13 of the Gold plan. Section 6, "The Job": the nine Gold tasks of the Job and what they wait for, and the first Job run for all dates (every Gold task `SUCCEEDED`, final audit 33 of 33). Status row. The README has a Gold section. No rule changed. |
+| 2026-12-23 | New days. Section 6, "New days": Bronze compares the files in S3 with its own files and loads any day of 2024, when a day counts as finished, and one Silver and Gold run per new day. Section 8: the S3 connection is needed again for the Bronze ingestion, and `check_s3` stays blank because of its cost. No rule and no column of a Gold table changed. |
