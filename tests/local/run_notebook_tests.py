@@ -16,7 +16,8 @@ What the script replaces:
     Databricks                          Here
     github_lakehouse.silver.push_events silver.push_events (there is no Unity Catalog)
     %sql and %run cells                 run_sql and run_notebook below
-    dbutils.widgets, display            the small classes and functions below
+    dbutils, display                    the small classes and functions below
+    /Volumes/github_lakehouse/...       a folder that is deleted after the test
     the production tables               empty tables, made with the CREATE statements
                                         of the project's own notebooks
 
@@ -68,8 +69,20 @@ class Widgets:
         return self.defaults[name]
 
 
+class TaskValues:
+    """dbutils.jobs.taskValues: does nothing outside a Job, as in Databricks."""
+
+    def set(self, key, value):
+        json.dumps(value)       # Databricks refuses a value that is not valid JSON
+
+
+class Jobs:
+    taskValues = TaskValues()
+
+
 class DBUtils:
     widgets = Widgets()
+    jobs = Jobs()
 
 
 def display(df):
@@ -105,6 +118,8 @@ VERSION_EXTRA = (
 
 def translate(code):
     code = without_catalog(code)
+    # The current folder is the temporary folder of this test, see run_one.
+    code = code.replace("/Volumes/github_lakehouse/", f"{os.getcwd()}/volumes/")
     code = code.replace(MERGE_LINE, MERGE_LINE + MERGE_EXTRA)
     return code.replace(VERSION_LINE, VERSION_EXTRA + VERSION_LINE)
 
@@ -115,7 +130,7 @@ def run_sql(spark, text):
              if not line.strip().startswith("--")]
     for statement in "\n".join(lines).split(";"):
         words = statement.upper().split()
-        if not words or "CATALOG" in words[:2]:
+        if not words or "CATALOG" in words[:2] or "VOLUME" in words[:2]:
             continue
         if words[:2] == ["USE", "SCHEMA"]:
             statement = "USE " + statement.split()[2]
