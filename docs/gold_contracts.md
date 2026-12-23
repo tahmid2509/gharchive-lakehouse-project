@@ -215,7 +215,7 @@ A run with a blank date replaces the whole table. It is also the way to remove a
 
 ### The Job
 
-The Gold notebooks run as tasks 11 to 19 of the Databricks Job `gharchive_lakehouse`, after the ten Silver tasks. The README lists the nine Gold tasks and what each one waits for.
+The Gold notebooks run as tasks 11 to 19 of the Databricks Job `gharchive_lakehouse`, after the ten Silver tasks. The Job is defined in `resources/gharchive_lakehouse.job.yml`. The README lists the nine Gold tasks and what each one waits for. `tools/check_jobs.py` compares the file with the tables that each notebook reads.
 
 - Every Gold task waits for `setup_gold_audit_table` (`08`) and for the Silver tasks whose tables its notebook reads (section 1).
 - G5 also waits for `source_hour_manifest` (`07`). The manifest reads Bronze, not Silver.
@@ -237,7 +237,7 @@ Bronze can get any day of 2024 at any time (`Notebooks/Bronze_layer/03_bronze_in
 
 - **When is a day finished?** When `gold_final_audit` has a row with the status `SUCCEEDED` or `NO_INPUT` for that `source_date`, or for all dates, and that run started after the last Bronze rows of the day were loaded. Every other day in Bronze is open.
 - **Which days does a run take?** The oldest open days, up to the parameter `max_days` of the Bronze notebook (3 when it is blank).
-- **How are they processed?** A second Job runs the Bronze notebook and then starts `gharchive_lakehouse` once per day, one after the other. Two runs at the same time would share the staging copies.
+- **How are they processed?** A second Job, `gharchive_new_days`, runs the Bronze notebook and then starts `gharchive_lakehouse` once per day, one after the other. Two runs at the same time would share the staging copies.
 - **What a run costs.** The daily tables rebuild only the days of that source date. G5 and the manifest are rebuilt completely each time, and the final audit always reads the whole tables for its key checks.
 - **Days do not have to follow each other.** The manifest expects every hour from the first to the last source date, so the days in between are in it with 24 hours that are not complete. A release whose window touches such an hour has no row in G5. It is counted as `WINDOW_NOT_COVERED`. When the missing day is loaded later, G5 adds the release.
 
@@ -1602,3 +1602,4 @@ The medians in this table are estimates from the profiling run. The Gold tables 
 | 2026-11-23 | First runs of the final Gold audit in Databricks. Status and section 15: the test notebook passed (13 of 13 sections, 176 checks), and the runs with and without a source date passed all 33 checks and met every expected value. Section 15 has the results on the real week |
 | 2026-11-24 | Steps 12 and 13 of the Gold plan. Section 6, "The Job": the nine Gold tasks of the Job and what they wait for, and the first Job run for all dates (every Gold task `SUCCEEDED`, final audit 33 of 33). Status row. The README has a Gold section. No rule changed. |
 | 2026-12-23 | New days. Section 6, "New days": Bronze compares the files in S3 with its own files and loads any day of 2024, when a day counts as finished, and one Silver and Gold run per new day. Section 8: the S3 connection is needed again for the Bronze ingestion, and `check_s3` stays blank because of its cost. No rule and no column of a Gold table changed. |
+| 2026-12-23 | The Jobs as files. Section 6: `gharchive_lakehouse` and `gharchive_new_days` are defined in `resources/` and deployed from there. The 19 tasks and what they wait for are the same as before. No rule changed. |
