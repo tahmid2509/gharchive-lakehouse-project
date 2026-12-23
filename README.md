@@ -20,7 +20,7 @@ This is the first of four dashboard pages. The other three are under [Results](#
 | **Volume** | 38,555,222 raw events, 33,623,791 cleaned events of nine types, 2,713,169 repositories |
 | **Output** | Nine Silver tables, six Gold tables, one dashboard |
 | **Tools** | Python (`requests`, `boto3`), AWS S3, Databricks (Unity Catalog, Jobs, AI/BI dashboard), PySpark, Spark SQL, Delta Lake |
-| **Orchestration** | One Databricks Job with 19 notebook tasks for Silver and Gold, and a small Job that looks for new days and starts it once per day |
+| **Orchestration** | One Databricks Job with 19 notebook tasks for Silver and Gold, and a small Job that looks for new days and starts it once per day. Both are defined in files of this repository |
 | **Checks** | 77 named quality gates in the six Gold tables, a final audit of 33 checks, 18 test notebooks |
 | **Result of the full run** | All 33 audit checks passed on the full week |
 
@@ -319,6 +319,8 @@ In the nine Silver tables, no row had to be quarantined in this week. The quaran
 
 One Databricks Job, `gharchive_lakehouse`, runs Silver and Gold with 19 notebook tasks on serverless compute.
 
+It is written in [`resources/gharchive_lakehouse.job.yml`](resources/gharchive_lakehouse.job.yml) and is created in Databricks from that file. So a change to the Job goes through a pull request like any other change, and the Job can be rebuilt if it is ever deleted. Databricks calls such a set of files a bundle.
+
 ```mermaid
 flowchart LR
     SA["Silver setup<br/>11_silver_audit_table"]
@@ -364,7 +366,7 @@ The other ten tasks are the Silver setup and the nine Silver notebooks. Each Sil
 
 ### New days
 
-A second, small Job looks for new days and starts the Job above once for each of them.
+A second, small Job, [`gharchive_new_days`](resources/gharchive_new_days.job.yml), looks for new days and starts the Job above once for each of them.
 
 ```mermaid
 flowchart LR
@@ -419,7 +421,7 @@ The tests cover the cases that a normal run never shows:
 - A write that fails halfway, and the run that recovers from it
 - Invalid parameters, which must stop the notebook before it writes
 
-The eight Gold test notebooks passed in Databricks with 1,328 checks in total. For the final audit, each of the 33 checks is made to fail once, on a table that was broken on purpose, to prove that it can.
+In Databricks, the Bronze test passed with 58 checks and the eight Gold tests with 1,328 checks. For the final audit, each of the 33 checks is made to fail once, on a table that was broken on purpose, to prove that it can.
 
 ### Checks on every pull request
 
@@ -429,6 +431,7 @@ GitHub Actions checks every pull request, and `main` again after a merge. The ch
 |---|---|
 | [`check_private_data.py`](tools/check_private_data.py) | Keys, passwords and email addresses, also in the saved output of a notebook |
 | [`check_notebooks.py`](tools/check_notebooks.py) | A damaged notebook, a syntax error, a `%run` that points to nothing |
+| [`check_jobs.py`](tools/check_jobs.py) | A Job task that points to a missing notebook, or that starts before the table it reads is ready. It compares the Job files with the code of the notebooks |
 | [`run_notebook_tests.py`](tests/local/run_notebook_tests.py) | A wrong result. It runs all 18 test notebooks, unchanged, on open-source Spark and Delta |
 | [`test_ingest_to_s3.py`](tests/unit/test_ingest_to_s3.py) | A mistake in the ingestion script. It uses a pretended S3 and pretended downloads |
 
@@ -451,6 +454,7 @@ Open-source Spark is not the same product as Databricks. A green check shows tha
 | Gold tables without partitions | Partition by day | With seven days and about 5 million rows at most, partitions would add work and no benefit |
 | Compare S3 with Bronze by file name | A list of dates in the code, or the last loaded date | Any day of 2024 can be added in any order, and an hour that was missing is found later |
 | Continue when S3 cannot be reached | Stop the run | The data in Bronze is still good, and days that wait for Silver and Gold can be finished. The error is printed and stays in the audit table |
+| Jobs in files, deployed with a button in Databricks | Build the Jobs by hand, or let GitHub deploy them | Files can be reviewed, compared and rebuilt. An automatic deployment without a stored token needs the Databricks account console, which the free edition does not have. A personal token in GitHub would open the whole workspace |
 | One Silver and Gold run per new day | Process all of Bronze again | The work of a run depends on the new data and not on everything that was loaded before |
 
 ## 11. Limits
@@ -464,7 +468,8 @@ Open-source Spark is not the same product as Databricks. A green check shows tha
 - **Bronze was not compared with S3 line by line.** All 168 files are present and were loaded once. The comparison of row counts exists as an option but was not used, because it reads every raw file again.
 - **A file is known by its name.** If a file in S3 is replaced by another one with the same name, Bronze keeps the rows of the first one.
 - **Copying from GH Archive to S3 is started by hand.** Everything after S3 finds its own dates.
-- **The Jobs are defined in the Databricks workspace**, not in this repository.
+- **Deploying is a step by hand.** After a merge, somebody has to press Deploy in Databricks. Until then the Jobs run the previous version.
+- **There is one environment.** A test uses its own schema, but there is no second workspace in which the whole pipeline runs before it reaches the real tables.
 
 ## 12. Repository layout
 
@@ -475,7 +480,9 @@ Open-source Spark is not the same product as Databricks. A green check shows tha
 ├── requirements.txt                     Python packages for the ingestion script
 ├── requirements-dev.txt                 Open-source Spark and Delta, for the tests
 ├── .github/workflows/ci.yml             The checks of every pull request
-├── tools/                               Checks for notebooks and private data
+├── databricks.yml                       What Databricks deploys from this repository
+├── resources/                           The two Jobs
+├── tools/                               Checks for notebooks, Jobs and private data
 ├── tests/
 │   ├── local/                           Runs the test notebooks without Databricks
 │   └── unit/                            Tests of the ingestion script
@@ -543,24 +550,25 @@ The AWS user needs `s3:ListBucket` on the bucket, and `s3:GetObject` and `s3:Put
 
 The table at the end of the notebook shows the days in Bronze with their files and events.
 
-### Step 3: Build Silver and Gold
+### Step 3: Deploy the Jobs
 
-Run the notebooks by hand in this order, or create a Job with the tasks of [section 8](#8-orchestration-and-reruns).
+1. In the Databricks Git folder, open `databricks.yml`.
+2. Click the deployment icon next to the editor, choose the target `prod` and press **Deploy**.
+
+This creates both Jobs, `gharchive_lakehouse` and `gharchive_new_days`, and starts neither of them. It needs no token, because you are already logged in. With the Databricks command line tool, `databricks bundle deploy` does the same.
+
+After a change in the repository, switch the Git folder to `main`, pull, and press Deploy again. That updates the same two Jobs.
+
+### Step 4: Run them
+
+**For the data that is already in Bronze,** run `gharchive_lakehouse`. Leave `source_date` blank to process everything, or enter one date.
+
+**For new days,** copy more dates to S3 with the script of step 1 and run `gharchive_new_days`. It loads up to three days and runs `gharchive_lakehouse` once for each of them. When S3 has more new days, run it again until `open_days_left` in the audit table is 0.
+
+The notebooks also work by hand, in this order:
 
 1. `Silver_layer/11_silver_audit_table`, then `01` to `09` in any order
 2. `Gold_layer/08_gold_audit_table`, then `07_source_hour_manifest`, then `01` to `06`, and `09_gold_final_audit` last
-
-Leave `source_date` blank to process everything that is in Bronze. For a Job, use serverless or cluster compute for the tasks. A SQL warehouse cannot run the Python cells. Allow only one run of the Job at a time, because two runs would share the staging tables.
-
-### Step 4: Add more days
-
-Copy more dates to S3 with the script of step 1. Then create a second Job that finds and processes them:
-
-1. **Task `bronze_ingestion`**, type Notebook: `03_bronze_ingestion`, with the parameter `run_id` = `{{job.run_id}}`.
-2. **Task `is_there_a_day`**, type If/else condition, after the first task: `{{tasks.bronze_ingestion.values.date_count}}` `>` `0`.
-3. **Task `one_run_per_day`**, type For each, after the "true" side of the condition. Inputs: `{{tasks.bronze_ingestion.values.dates_to_process}}`. Concurrency: 1. The task to loop over has the type Run Job. It runs the Job of step 3 with the parameter `source_date` = `{{input}}`.
-
-Allow only one run at a time here too. When S3 has more new days than `max_days`, start the Job again until `open_days_left` in the audit table is 0.
 
 ### Step 5: Check the run
 
@@ -601,7 +609,6 @@ python -m unittest discover -s tests/unit               # the ingestion script
 
 ## 14. What I would do next
 
-- Define the Jobs in the repository with a Databricks bundle, so the whole setup can be deployed from code.
 - Run the search for new days on a schedule.
 - Add a date filter to the dashboard, so that it can show more than the first week.
 - Mark automated accounts, so that every result can be shown with and without them.

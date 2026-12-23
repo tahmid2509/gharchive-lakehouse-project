@@ -30,6 +30,10 @@ jobs:
         run: python tools/check_private_data.py
       - name: Check the syntax of all notebooks
         run: python tools/check_notebooks.py
+      - name: Compare the Job files with the notebooks
+        run: |
+          pip install PyYAML -c requirements-dev.txt
+          python tools/check_jobs.py
       - name: Check the syntax of all Python files
         run: python -m compileall -q src tools tests
 

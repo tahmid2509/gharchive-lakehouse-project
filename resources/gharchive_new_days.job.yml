@@ -1,0 +1,48 @@
+# New days: looks in S3 for files of 2024 that are not in Databricks yet, loads them into
+# Bronze, and then runs the Job gharchive_lakehouse once for each day that needs it.
+#
+# When S3 cannot be reached, the first task prints the error and the Job goes on with the
+# data that is already in Bronze.
+
+resources:
+  jobs:
+    gharchive_new_days:
+      name: gharchive_new_days
+      description: Loads new days of 2024 from S3 and runs gharchive_lakehouse for each of them.
+
+      parameters:
+        # The most days that one run may take. Blank means 3, see 03_bronze_ingestion.
+        - name: max_days
+          default: ""
+        - name: run_id
+          default: "{{job.run_id}}"
+
+      # Two runs would both see a file as missing and load it twice.
+      max_concurrent_runs: 1
+      queue:
+        enabled: true
+
+      tasks:
+        - task_key: bronze_ingestion
+          notebook_task:
+            notebook_path: ../Notebooks/Bronze_layer/03_bronze_ingestion.ipynb
+
+        - task_key: is_there_a_day
+          depends_on: [{task_key: bronze_ingestion}]
+          condition_task:
+            left: "{{tasks.bronze_ingestion.values.date_count}}"
+            op: GREATER_THAN
+            right: "0"
+
+        # One day after the other, because the runs would share the staging tables.
+        - task_key: one_run_per_day
+          depends_on: [{task_key: is_there_a_day, outcome: "true"}]
+          for_each_task:
+            inputs: "{{tasks.bronze_ingestion.values.dates_to_process}}"
+            concurrency: 1
+            task:
+              task_key: silver_and_gold_of_one_day
+              run_job_task:
+                job_id: ${resources.jobs.gharchive_lakehouse.id}
+                job_parameters:
+                  source_date: "{{input}}"
