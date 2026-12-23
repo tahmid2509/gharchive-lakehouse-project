@@ -1,474 +1,157 @@
-"""
-GH Archive -> AWS S3 Batch Ingestion Pipeline
-=============================================
+"""Copy GH Archive files into the S3 bucket of the project.
 
-Downloads seven days of hourly GitHub event archives from GH Archive
-and uploads each file to Amazon S3.
+    python src/ingestion/ingest_to_s3.py --start-date 2024-02-08 --end-date 2024-02-09
+    python src/ingestion/ingest_to_s3.py --start-date 2024-03-01        one day
 
-Dataset:
-    February 1-7, 2024
+GH Archive has one file for every hour. For each hour of the chosen days, the script:
 
-Total:
-    7 days x 24 hours = 168 hourly archive files
+1. asks S3 whether the file is already there, and skips it if it is,
+2. downloads the file in small parts into a temporary folder,
+3. uploads it to S3, and deletes the local copy.
 
-Pipeline:
-    GH Archive
-        ↓
-    Download one .json.gz file
-        ↓
-    Temporary local storage
-        ↓
-    Upload to Amazon S3
-        ↓
-    Delete local copy
-        ↓
-    Continue to next file
+It can be stopped and started again at any time. Only dates in 2024 are accepted,
+because GitHub removed many fields from its events in October 2025, and the tables
+of this project need those fields.
 
-S3 structure:
-    raw/github/
-        year=2024/
-            month=02/
-                day=01/
-                    hour=00/
-                        2024-02-01-0.json.gz
-                    hour=01/
-                        2024-02-01-1.json.gz
-                    ...
-                day=02/
-                    ...
-                ...
-                day=07/
+The files are stored by date and hour, for example:
 
-The script also checks whether a file already exists in S3.
-Existing files are skipped, making the ingestion process safe to rerun.
+    raw/github/year=2024/month=02/day=08/hour=05/2024-02-08-5.json.gz
+
+The AWS login comes from the usual places of boto3, for example "aws configure".
+Never write a key into this file.
 """
 
-
-import os
+import argparse
+import sys
+import tempfile
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import boto3
 import requests
-from botocore.exceptions import ClientError
+from botocore.exceptions import BotoCoreError, ClientError
+
+YEAR = 2024
+DEFAULT_BUCKET = "tahmid-gharchive-lakehouse"
+GH_ARCHIVE_URL = "https://data.gharchive.org"
+CHUNK_SIZE = 8 * 1024 * 1024        # 8 MB
 
 
-# ============================================================
-# CONFIGURATION
-# ============================================================
-
-# GH Archive date range
-START_DATE = "2024-02-01"
-END_DATE = "2024-02-07"
-
-# AWS S3 bucket
-BUCKET_NAME = "tahmid-gharchive-lakehouse"
-
-# Temporary local folder
-LOCAL_DATA_DIR = "data"
-
-# GH Archive source
-GH_ARCHIVE_BASE_URL = "https://data.gharchive.org"
-
-# Download chunk size: 8 MB
-CHUNK_SIZE = 8 * 1024 * 1024
-
-
-# ============================================================
-# INITIAL SETUP
-# ============================================================
-
-# Create local data directory if it does not exist.
-os.makedirs(LOCAL_DATA_DIR, exist_ok=True)
-
-# Create the S3 client.
-s3 = boto3.client("s3")
-
-
-# ============================================================
-# HELPER FUNCTIONS
-# ============================================================
-
-def generate_dates(start_date, end_date):
-    """
-    Generate every date between START_DATE and END_DATE,
-    including both dates.
-    """
-
-    current_date = datetime.strptime(start_date, "%Y-%m-%d")
-    final_date = datetime.strptime(end_date, "%Y-%m-%d")
-
-    while current_date <= final_date:
-
-        yield current_date
-
-        current_date += timedelta(days=1)
-
-
-def s3_object_exists(bucket_name, s3_key):
-    """
-    Check whether the archive already exists in S3.
-
-    Returns:
-        True  -> file exists
-        False -> file does not exist
-    """
-
+def read_date(text):
+    """Turn text such as 2024-02-08 into a date, and accept only dates in 2024."""
     try:
+        value = datetime.strptime(text, "%Y-%m-%d").date()
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"'{text}' is not a date like 2024-02-08")
+    if value.year != YEAR:
+        raise argparse.ArgumentTypeError(f"{text} is not in {YEAR}")
+    return value
 
-        s3.head_object(
-            Bucket=bucket_name,
-            Key=s3_key
-        )
 
+def list_hours(start_date, end_date):
+    """Return every hour from the start date to the end date, as (date, hour) pairs."""
+    day_count = (end_date - start_date).days + 1
+    return [(start_date + timedelta(days=number), hour)
+            for number in range(day_count) for hour in range(24)]
+
+
+def file_name(day, hour):
+    """The hour has no leading zero in the names of GH Archive."""
+    return f"{day:%Y-%m-%d}-{hour}.json.gz"
+
+
+def s3_key(day, hour):
+    return (f"raw/github/year={day:%Y}/month={day:%m}/day={day:%d}/"
+            f"hour={hour:02d}/{file_name(day, hour)}")
+
+
+def is_in_s3(s3, bucket, key):
+    try:
+        s3.head_object(Bucket=bucket, Key=key)
         return True
-
     except ClientError as error:
-
-        error_code = error.response["Error"]["Code"]
-
-        if error_code in ("404", "NoSuchKey", "NotFound"):
+        if error.response["Error"]["Code"] in ("404", "NoSuchKey", "NotFound"):
             return False
-
         raise
 
 
-def download_file(url, local_file):
-    """
-    Download one GH Archive file.
-
-    The file is downloaded in chunks instead of loading
-    the entire archive into RAM.
-
-    Returns:
-        File size in bytes.
-    """
-
-    downloaded_bytes = 0
-
-    with requests.get(
-        url,
-        stream=True,
-        timeout=300
-    ) as response:
-
-        # Stop if GH Archive returns an HTTP error.
+def download(url, path):
+    """Download in parts, so that a file is never held in memory as a whole."""
+    with requests.get(url, stream=True, timeout=300) as response:
         response.raise_for_status()
+        with open(path, "wb") as file:
+            for chunk in response.iter_content(chunk_size=CHUNK_SIZE):
+                file.write(chunk)
 
-        with open(local_file, "wb") as file:
-
-            for chunk in response.iter_content(
-                chunk_size=CHUNK_SIZE
-            ):
-
-                if chunk:
-
-                    file.write(chunk)
-
-                    downloaded_bytes += len(chunk)
-
-    return downloaded_bytes
+        # A connection that breaks early must not leave a shortened file in S3.
+        expected_size = response.headers.get("Content-Length")
+        if expected_size is not None and path.stat().st_size != int(expected_size):
+            raise OSError(f"got {path.stat().st_size} of {expected_size} bytes")
 
 
-def upload_file(local_file, bucket_name, s3_key):
-    """
-    Upload one local archive file to Amazon S3.
-    """
+def copy_hour(s3, bucket, day, hour, folder):
+    """Copy one file to S3. Return False when it is already there."""
+    key = s3_key(day, hour)
+    if is_in_s3(s3, bucket, key):
+        return False
 
-    s3.upload_file(
-        local_file,
-        bucket_name,
-        s3_key
-    )
-
-
-def bytes_to_mb(size_bytes):
-    """
-    Convert bytes to megabytes for readable console output.
-    """
-
-    return size_bytes / (1024 * 1024)
-
-
-# ============================================================
-# BUILD INGESTION TASK LIST
-# ============================================================
-
-tasks = []
-
-for date_object in generate_dates(
-    START_DATE,
-    END_DATE
-):
-
-    date_string = date_object.strftime("%Y-%m-%d")
-
-    for hour in range(24):
-
-        tasks.append(
-            (date_object, date_string, hour)
-        )
-
-
-total_files = len(tasks)
-
-
-# ============================================================
-# PIPELINE START
-# ============================================================
-
-print("\n")
-print("=" * 64)
-print("🚀 GH ARCHIVE → AWS S3 BATCH INGESTION")
-print("=" * 64)
-
-print(f"📅 Date range : {START_DATE} → {END_DATE}")
-print(f"📦 Files      : {total_files}")
-print(f"☁️  S3 bucket  : {BUCKET_NAME}")
-
-print("=" * 64)
-
-
-# Statistics
-uploaded_count = 0
-skipped_count = 0
-failed_count = 0
-uploaded_bytes = 0
-
-
-# ============================================================
-# PROCESS EACH HOURLY ARCHIVE
-# ============================================================
-
-for file_number, task in enumerate(
-    tasks,
-    start=1
-):
-
-    date_object, date_string, hour = task
-
-    year = date_object.strftime("%Y")
-    month = date_object.strftime("%m")
-    day = date_object.strftime("%d")
-
-    hour_folder = f"{hour:02d}"
-
-    # --------------------------------------------------------
-    # File name
-    # --------------------------------------------------------
-
-    file_name = (
-        f"{date_string}-{hour}.json.gz"
-    )
-
-
-    # --------------------------------------------------------
-    # GH Archive URL
-    # --------------------------------------------------------
-
-    url = (
-        f"{GH_ARCHIVE_BASE_URL}/"
-        f"{file_name}"
-    )
-
-
-    # --------------------------------------------------------
-    # Temporary local file
-    # --------------------------------------------------------
-
-    local_file = os.path.join(
-        LOCAL_DATA_DIR,
-        file_name
-    )
-
-
-    # --------------------------------------------------------
-    # S3 destination
-    # --------------------------------------------------------
-
-    s3_key = (
-        f"raw/github/"
-        f"year={year}/"
-        f"month={month}/"
-        f"day={day}/"
-        f"hour={hour_folder}/"
-        f"{file_name}"
-    )
-
-
-    # --------------------------------------------------------
-    # Progress header
-    # --------------------------------------------------------
-
-    progress_percentage = (
-        file_number / total_files
-    ) * 100
-
-
-    print("\n")
-    print("=" * 64)
-
-    print(
-        f"📦 FILE {file_number}/{total_files}"
-        f" | {file_name}"
-    )
-
-    print("=" * 64)
-
-
+    path = Path(folder) / file_name(day, hour)
     try:
-
-        # ====================================================
-        # CHECK S3 FIRST
-        # ====================================================
-
-        if s3_object_exists(
-            BUCKET_NAME,
-            s3_key
-        ):
-
-            skipped_count += 1
-
-            print(
-                "⏭️  Already exists in S3 — skipping"
-            )
-
-            print(
-                f"📊 Progress | "
-                f"{file_number}/{total_files} "
-                f"({progress_percentage:.0f}%)"
-            )
-
-            continue
+        download(f"{GH_ARCHIVE_URL}/{file_name(day, hour)}", path)
+        s3.upload_file(str(path), bucket, key)
+    finally:
+        path.unlink(missing_ok=True)
+    return True
 
 
-        # ====================================================
-        # DOWNLOAD
-        # ====================================================
+def copy_files(s3, bucket, start_date, end_date):
+    """Copy all files of the chosen days. Return the names of the files that failed."""
+    hours = list_hours(start_date, end_date)
+    uploaded, skipped, failed = 0, 0, []
 
-        print(
-            "⬇️  Downloading from GH Archive..."
-        )
+    with tempfile.TemporaryDirectory() as folder:
+        for number, (day, hour) in enumerate(hours, start=1):
+            name = file_name(day, hour)
+            try:
+                if copy_hour(s3, bucket, day, hour, folder):
+                    uploaded += 1
+                    result = "uploaded"
+                else:
+                    skipped += 1
+                    result = "already in S3"
+            except (requests.RequestException, BotoCoreError, ClientError,
+                    boto3.exceptions.Boto3Error, OSError) as error:
+                failed.append(name)
+                result = f"FAILED: {error}"
+            print(f"[{number}/{len(hours)}] {name}: {result}", flush=True)
 
-        file_size = download_file(
-            url,
-            local_file
-        )
-
-        file_size_mb = bytes_to_mb(
-            file_size
-        )
-
-        print(
-            f"✅ Downloaded | "
-            f"{file_size_mb:.2f} MB"
-        )
-
-
-        # ====================================================
-        # UPLOAD
-        # ====================================================
-
-        print(
-            "☁️  Uploading to S3..."
-        )
-
-        upload_file(
-            local_file,
-            BUCKET_NAME,
-            s3_key
-        )
-
-        uploaded_count += 1
-        uploaded_bytes += file_size
-
-        print(
-            f"✅ Uploaded   | "
-            f"s3://{BUCKET_NAME}/{s3_key}"
-        )
+    print(f"\nUploaded: {uploaded}, already in S3: {skipped}, failed: {len(failed)}")
+    if failed:
+        print("Run the script again for the files that failed:", ", ".join(failed))
+    return failed
 
 
-        # ====================================================
-        # DELETE LOCAL FILE
-        # ====================================================
+def read_arguments(arguments=None):
+    parser = argparse.ArgumentParser(description="Copy GH Archive files of 2024 into S3.")
+    parser.add_argument("--start-date", type=read_date, required=True, metavar="YYYY-MM-DD")
+    parser.add_argument("--end-date", type=read_date, metavar="YYYY-MM-DD",
+                        help="the last day, included. Without it, only the start date is copied")
+    parser.add_argument("--bucket", default=DEFAULT_BUCKET, help="name of your S3 bucket")
+    options = parser.parse_args(arguments)
 
-        os.remove(local_file)
-
-        print(
-            "🗑️  Local copy deleted"
-        )
-
-
-    # ========================================================
-    # ERROR HANDLING
-    # ========================================================
-
-    except Exception as error:
-
-        failed_count += 1
-
-        print(
-            f"❌ FAILED | {error}"
-        )
-
-        # Delete partially downloaded files.
-        if os.path.exists(local_file):
-
-            os.remove(local_file)
-
-            print(
-                "🧹 Partial local file removed"
-            )
+    if options.end_date is None:
+        options.end_date = options.start_date
+    if options.end_date < options.start_date:
+        parser.error("the end date is before the start date")
+    return options
 
 
-    # ========================================================
-    # PROGRESS
-    # ========================================================
-
-    print(
-        f"📊 Progress | "
-        f"{file_number}/{total_files} "
-        f"({progress_percentage:.0f}%)"
-    )
+def main():
+    options = read_arguments()
+    print(f"GH Archive to s3://{options.bucket}, {options.start_date} to {options.end_date}\n")
+    failed = copy_files(boto3.client("s3"), options.bucket, options.start_date, options.end_date)
+    return 1 if failed else 0
 
 
-# ============================================================
-# FINAL SUMMARY
-# ============================================================
-
-uploaded_mb = bytes_to_mb(
-    uploaded_bytes
-)
-
-uploaded_gb = uploaded_mb / 1024
-
-
-print("\n")
-print("=" * 64)
-print("🏁 INGESTION COMPLETE")
-print("=" * 64)
-
-print(
-    f"📦 Total files    : {total_files}"
-)
-
-print(
-    f"✅ Uploaded       : {uploaded_count}"
-)
-
-print(
-    f"⏭️  Skipped        : {skipped_count}"
-)
-
-print(
-    f"❌ Failed         : {failed_count}"
-)
-
-print(
-    f"☁️  Data uploaded  : {uploaded_gb:.2f} GB"
-)
-
-print(
-    f"🪣 S3 bucket      : {BUCKET_NAME}"
-)
-
-print("=" * 64)
+if __name__ == "__main__":
+    sys.exit(main())
