@@ -3,13 +3,15 @@
     python src/ingestion/ingest_to_s3.py --start-date 2024-02-08 --end-date 2024-02-09
     python src/ingestion/ingest_to_s3.py --start-date 2024-03-01        one day
 
-GH Archive has one file for every hour. For each hour of the chosen days, the script:
+GH Archive has one file for every hour. The script asks S3 once which files are already
+there. Then, for each missing hour of the chosen days, it:
 
-1. asks S3 whether the file is already there, and skips it if it is,
-2. downloads the file in small parts into a temporary folder,
-3. uploads it to S3, and deletes the local copy.
+1. downloads the file in small parts into a temporary folder,
+2. uploads it to S3, and deletes the local copy.
 
-It can be stopped and started again at any time. Only dates in 2024 are accepted,
+It can be stopped and started again at any time. With --max-days 1 it copies only the
+oldest day that is not complete, which is what the daily run on GitHub does
+(.github/workflows/load_files.yml). Only dates in 2024 are accepted,
 because GitHub removed many fields from its events in October 2025, and the tables
 of this project need those fields.
 
@@ -65,14 +67,19 @@ def s3_key(day, hour):
             f"hour={hour:02d}/{file_name(day, hour)}")
 
 
-def is_in_s3(s3, bucket, key):
-    try:
-        s3.head_object(Bucket=bucket, Key=key)
-        return True
-    except ClientError as error:
-        if error.response["Error"]["Code"] in ("404", "NoSuchKey", "NotFound"):
-            return False
-        raise
+def files_in_s3(s3, bucket):
+    """Return the keys of all files of the year that are in the bucket."""
+    pages = s3.get_paginator("list_objects_v2").paginate(
+        Bucket=bucket, Prefix=f"raw/github/year={YEAR}/")
+    return {file["Key"] for page in pages for file in page.get("Contents", [])}
+
+
+def find_missing_hours(keys, start_date, end_date, max_days=None):
+    """Return the hours without a file in S3, for the oldest max_days days that miss one."""
+    missing = [(day, hour) for day, hour in list_hours(start_date, end_date)
+               if s3_key(day, hour) not in keys]
+    days = sorted({day for day, _ in missing})[:max_days]
+    return [(day, hour) for day, hour in missing if day in days]
 
 
 def download(url, path):
@@ -90,45 +97,45 @@ def download(url, path):
 
 
 def copy_hour(s3, bucket, day, hour, folder):
-    """Copy one file to S3. Return False when it is already there."""
-    key = s3_key(day, hour)
-    if is_in_s3(s3, bucket, key):
-        return False
-
+    """Copy one file to S3."""
     path = Path(folder) / file_name(day, hour)
     try:
         download(f"{GH_ARCHIVE_URL}/{file_name(day, hour)}", path)
-        s3.upload_file(str(path), bucket, key)
+        s3.upload_file(str(path), bucket, s3_key(day, hour))
     finally:
         path.unlink(missing_ok=True)
-    return True
 
 
-def copy_files(s3, bucket, start_date, end_date):
-    """Copy all files of the chosen days. Return the names of the files that failed."""
-    hours = list_hours(start_date, end_date)
-    uploaded, skipped, failed = 0, 0, []
+def copy_files(s3, bucket, start_date, end_date, max_days=None):
+    """Copy the missing files of the chosen days. Return the names of the files that failed."""
+    hours = find_missing_hours(files_in_s3(s3, bucket), start_date, end_date, max_days)
+    if not hours:
+        print("All files of these days are already in S3. Nothing to do.")
+        return []
+    failed = []
 
     with tempfile.TemporaryDirectory() as folder:
         for number, (day, hour) in enumerate(hours, start=1):
             name = file_name(day, hour)
             try:
-                if copy_hour(s3, bucket, day, hour, folder):
-                    uploaded += 1
-                    result = "uploaded"
-                else:
-                    skipped += 1
-                    result = "already in S3"
+                copy_hour(s3, bucket, day, hour, folder)
+                result = "uploaded"
             except (requests.RequestException, BotoCoreError, ClientError,
                     boto3.exceptions.Boto3Error, OSError) as error:
                 failed.append(name)
                 result = f"FAILED: {error}"
             print(f"[{number}/{len(hours)}] {name}: {result}", flush=True)
 
-    print(f"\nUploaded: {uploaded}, already in S3: {skipped}, failed: {len(failed)}")
+    print(f"\nUploaded: {len(hours) - len(failed)}, failed: {len(failed)}")
     if failed:
         print("Run the script again for the files that failed:", ", ".join(failed))
     return failed
+
+
+def read_day_count(text):
+    if not text.isdecimal() or int(text) < 1:
+        raise argparse.ArgumentTypeError(f"'{text}' is not a number of days, such as 1")
+    return int(text)
 
 
 def read_arguments(arguments=None):
@@ -136,6 +143,8 @@ def read_arguments(arguments=None):
     parser.add_argument("--start-date", type=read_date, required=True, metavar="YYYY-MM-DD")
     parser.add_argument("--end-date", type=read_date, metavar="YYYY-MM-DD",
                         help="the last day, included. Without it, only the start date is copied")
+    parser.add_argument("--max-days", type=read_day_count, metavar="N",
+                        help="copy only the oldest N days that miss a file. Without it, all of them")
     parser.add_argument("--bucket", default=DEFAULT_BUCKET, help="name of your S3 bucket")
     options = parser.parse_args(arguments)
 
@@ -149,7 +158,12 @@ def read_arguments(arguments=None):
 def main():
     options = read_arguments()
     print(f"GH Archive to s3://{options.bucket}, {options.start_date} to {options.end_date}\n")
-    failed = copy_files(boto3.client("s3"), options.bucket, options.start_date, options.end_date)
+    try:
+        failed = copy_files(boto3.client("s3"), options.bucket,
+                            options.start_date, options.end_date, options.max_days)
+    except (BotoCoreError, ClientError) as error:
+        print(f"The files in S3 could not be listed: {error}")
+        return 1
     return 1 if failed else 0
 
 
