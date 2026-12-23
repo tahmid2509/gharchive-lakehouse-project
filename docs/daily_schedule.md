@@ -53,7 +53,7 @@ You do this once.
          "Condition": {
            "StringEquals": {
              "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
-             "token.actions.githubusercontent.com:sub": "repo:tahmid2509@249119148/gharchive-lakehouse-project@1383464616:ref:refs/heads/main"
+             "token.actions.githubusercontent.com:sub": "repo:tahmid2509@249119148/gharchive-lakehouse-project@1508527467:ref:refs/heads/main"
            }
          }
        }
