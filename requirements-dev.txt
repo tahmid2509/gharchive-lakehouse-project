@@ -2,3 +2,6 @@
 # Spark also needs Java 17 or 21. The Delta version has to fit the Spark version.
 pyspark==4.0.1
 delta-spark==4.0.0
+
+# For tools/check_jobs.py, which reads the Job files.
+PyYAML==6.0.5
