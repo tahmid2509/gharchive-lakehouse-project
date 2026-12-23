@@ -1,0 +1,69 @@
+# Copies files of GH Archive into S3, on GitHub's computers.
+#
+# Button:    Actions, "Load files into S3", Run workflow, then choose the dates.
+# Every day: one more day, the oldest one between the repository variables LOAD_FROM and
+#            LOAD_UNTIL that is not complete in S3. Without these variables nothing happens,
+#            so the daily run is off until somebody sets them.
+#
+# No AWS key is stored. GitHub proves to AWS that the run belongs to the main branch of this
+# repository, and AWS answers with a login that ends after one hour. docs/daily_schedule.md
+# has the setup.
+name: Load files into S3
+
+on:
+  workflow_dispatch:
+    inputs:
+      start_date:
+        description: First day, for example 2024-02-01
+        required: true
+      end_date:
+        description: Last day, included. Blank means only the first day
+  schedule:
+    # 00:17 UTC is 06:17 in Dhaka. GitHub starts many runs at the full hour, and those wait longer.
+    - cron: "17 0 * * *"
+
+permissions:
+  contents: read
+  id-token: write        # lets the run ask GitHub for the proof that AWS checks
+
+# Two runs would copy the same files.
+concurrency:
+  group: load-files
+
+jobs:
+  load:
+    name: GH Archive to S3
+    # AWS trusts only the main branch, so a run from another branch could not log in.
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' || (vars.LOAD_FROM != '' && vars.LOAD_UNTIL != ''))
+    runs-on: ubuntu-latest
+    timeout-minutes: 55        # the AWS login ends after 60. The next run copies what is left
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install the packages of the ingestion script
+        run: pip install -r requirements.txt
+      # The exact version and not only "v6", because this step receives the AWS login.
+      - name: Log in to AWS
+        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5  # v6.3.1
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION || 'us-east-1' }}
+          mask-aws-account-id: true
+      - name: Copy the missing files
+        env:
+          EVENT: ${{ github.event_name }}
+          START_DATE: ${{ inputs.start_date }}
+          END_DATE: ${{ inputs.end_date }}
+          LOAD_FROM: ${{ vars.LOAD_FROM }}
+          LOAD_UNTIL: ${{ vars.LOAD_UNTIL }}
+        run: |
+          if [ "$EVENT" = schedule ]; then
+            dates=(--start-date "$LOAD_FROM" --end-date "$LOAD_UNTIL" --max-days 1)
+          else
+            dates=(--start-date "$START_DATE" --end-date "${END_DATE:-$START_DATE}")
+          fi
+          python src/ingestion/ingest_to_s3.py "${dates[@]}"
