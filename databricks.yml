@@ -1,0 +1,22 @@
+# Describes this project for Databricks, so that both Jobs can be created and updated
+# from the files in this repository. Databricks calls this a bundle.
+#
+# To deploy: open this file in the Databricks Git folder and press Deploy.
+# The README explains it in section 13. Deploying never starts a Job.
+
+bundle:
+  name: gharchive_lakehouse
+
+include:
+  - resources/*.job.yml
+
+targets:
+  # There is one workspace and one set of tables, so there is one target.
+  # Changes are tested before the deployment, with the test notebooks.
+  prod:
+    default: true
+    mode: production
+    workspace:
+      # Deploy copies the notebooks into this folder, and the Jobs run the copies.
+      # So a pull in the Git folder changes a Job only after the next Deploy.
+      root_path: /Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}

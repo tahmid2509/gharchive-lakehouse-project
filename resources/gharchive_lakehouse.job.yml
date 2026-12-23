@@ -1,0 +1,160 @@
+# Silver and Gold: turns the events in Bronze into the nine Silver and six Gold tables.
+#
+# A task without a cluster runs on serverless compute. A task waits only for the tasks
+# whose tables its notebook reads. tools/check_jobs.py compares this file with the notebooks.
+
+resources:
+  jobs:
+    gharchive_lakehouse:
+      name: gharchive_lakehouse
+      description: Builds Silver and Gold from Bronze, for one day or for all days.
+
+      # Every notebook gets these as widgets. The first two are blank in a normal run:
+      # source_date = all days, test_schema = the production tables.
+      parameters:
+        - name: source_date
+          default: ""
+        - name: test_schema
+          default: ""
+        - name: run_id
+          default: "{{job.run_id}}"
+
+      # Two runs would share the staging tables, so a second run waits for the first.
+      max_concurrent_runs: 1
+      queue:
+        enabled: true
+
+      tasks:
+        # ---------------------------------------------------------------- Silver
+        - task_key: setup_silver_audit_table
+          notebook_task:
+            notebook_path: ../Notebooks/Silver_layer/11_silver_audit_table.ipynb
+
+        - task_key: silver_push_events
+          depends_on: [{task_key: setup_silver_audit_table}]
+          notebook_task:
+            notebook_path: ../Notebooks/Silver_layer/01_push_events.ipynb
+
+        - task_key: silver_pull_request_events
+          depends_on: [{task_key: setup_silver_audit_table}]
+          notebook_task:
+            notebook_path: ../Notebooks/Silver_layer/02_pull_request_events.ipynb
+
+        - task_key: silver_issue_events
+          depends_on: [{task_key: setup_silver_audit_table}]
+          notebook_task:
+            notebook_path: ../Notebooks/Silver_layer/03_issue_events.ipynb
+
+        - task_key: silver_issue_comment_events
+          depends_on: [{task_key: setup_silver_audit_table}]
+          notebook_task:
+            notebook_path: ../Notebooks/Silver_layer/04_issue_comment_events.ipynb
+
+        - task_key: silver_pull_request_review_events
+          depends_on: [{task_key: setup_silver_audit_table}]
+          notebook_task:
+            notebook_path: ../Notebooks/Silver_layer/05_pull_request_review_events.ipynb
+
+        - task_key: silver_pull_request_review_comment_events
+          depends_on: [{task_key: setup_silver_audit_table}]
+          notebook_task:
+            notebook_path: ../Notebooks/Silver_layer/06_pull_request_review_comment_events.ipynb
+
+        - task_key: silver_watch_events
+          depends_on: [{task_key: setup_silver_audit_table}]
+          notebook_task:
+            notebook_path: ../Notebooks/Silver_layer/07_watch_events.ipynb
+
+        - task_key: silver_fork_events
+          depends_on: [{task_key: setup_silver_audit_table}]
+          notebook_task:
+            notebook_path: ../Notebooks/Silver_layer/08_fork_events.ipynb
+
+        - task_key: silver_release_events
+          depends_on: [{task_key: setup_silver_audit_table}]
+          notebook_task:
+            notebook_path: ../Notebooks/Silver_layer/09_release_events.ipynb
+
+        # ---------------------------------------------------------------- Gold
+        - task_key: setup_gold_audit_table
+          notebook_task:
+            notebook_path: ../Notebooks/Gold_layer/08_gold_audit_table.ipynb
+
+        - task_key: source_hour_manifest
+          depends_on: [{task_key: setup_gold_audit_table}]
+          notebook_task:
+            notebook_path: ../Notebooks/Gold_layer/07_source_hour_manifest.ipynb
+
+        - task_key: gold_repository_delivery_metrics
+          depends_on:
+            - task_key: setup_gold_audit_table
+            - task_key: silver_pull_request_events
+          notebook_task:
+            notebook_path: ../Notebooks/Gold_layer/01_repository_delivery_metrics.ipynb
+
+        - task_key: gold_repository_issue_flow
+          depends_on:
+            - task_key: setup_gold_audit_table
+            - task_key: silver_issue_events
+          notebook_task:
+            notebook_path: ../Notebooks/Gold_layer/02_repository_issue_flow.ipynb
+
+        - task_key: gold_repository_contributor_concentration
+          depends_on:
+            - task_key: setup_gold_audit_table
+            - task_key: silver_push_events
+            - task_key: silver_pull_request_events
+            - task_key: silver_issue_events
+            - task_key: silver_issue_comment_events
+            - task_key: silver_pull_request_review_events
+            - task_key: silver_pull_request_review_comment_events
+          notebook_task:
+            notebook_path: ../Notebooks/Gold_layer/03_repository_contributor_concentration.ipynb
+
+        - task_key: gold_repository_collaboration_metrics
+          depends_on:
+            - task_key: setup_gold_audit_table
+            - task_key: silver_issue_comment_events
+            - task_key: silver_pull_request_review_events
+            - task_key: silver_pull_request_review_comment_events
+          notebook_task:
+            notebook_path: ../Notebooks/Gold_layer/04_repository_collaboration_metrics.ipynb
+
+        - task_key: gold_release_activity_shift
+          depends_on:
+            - task_key: setup_gold_audit_table
+            - task_key: source_hour_manifest
+            - task_key: silver_release_events
+            - task_key: silver_push_events
+            - task_key: silver_pull_request_events
+            - task_key: silver_issue_events
+            - task_key: silver_watch_events
+            - task_key: silver_fork_events
+          notebook_task:
+            notebook_path: ../Notebooks/Gold_layer/05_release_activity_shift.ipynb
+
+        - task_key: gold_repository_activity_profile
+          depends_on:
+            - task_key: setup_gold_audit_table
+            - task_key: silver_push_events
+            - task_key: silver_pull_request_events
+            - task_key: silver_issue_events
+            - task_key: silver_issue_comment_events
+            - task_key: silver_pull_request_review_events
+            - task_key: silver_pull_request_review_comment_events
+            - task_key: silver_watch_events
+            - task_key: silver_fork_events
+            - task_key: silver_release_events
+          notebook_task:
+            notebook_path: ../Notebooks/Gold_layer/06_repository_activity_profile.ipynb
+
+        - task_key: gold_final_audit
+          depends_on:
+            - task_key: gold_repository_delivery_metrics
+            - task_key: gold_repository_issue_flow
+            - task_key: gold_repository_contributor_concentration
+            - task_key: gold_repository_collaboration_metrics
+            - task_key: gold_release_activity_shift
+            - task_key: gold_repository_activity_profile
+          notebook_task:
+            notebook_path: ../Notebooks/Gold_layer/09_gold_final_audit.ipynb
