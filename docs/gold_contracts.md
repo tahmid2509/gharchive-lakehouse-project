@@ -230,7 +230,7 @@ Runs of the Job:
 |---|---|
 | Blank `source_date`, 24 November 2026 (UTC) | 8 Gold audit rows (the manifest, the six tables and the final audit), all `SUCCEEDED` with scope `ALL_DATES` and the seven days. Rows published: G1 700,486, G2 194,627, G3 4,318,172, G4 444,720, G5 108,295, G6 5,000,573, the manifest 168, the final audit 0. The final audit passed 33 of 33 checks with the numbers of section 15. Every Gold table holds 7 days, and the rows and events of 3 February are those of section 15 |
 | Blank `source_date`, 23 December 2026 (UTC), with the Job deployed from the files of this repository | All 19 tasks succeeded, also the final audit, in about one hour. The audit rows were not compared with the run above |
-| `source_date = 2024-02-03`, twice | Not run yet |
+| `source_date = 2024-02-03`, twice | No result recorded yet |
 
 ### New days
 
