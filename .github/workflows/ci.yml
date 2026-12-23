@@ -33,6 +33,21 @@ jobs:
       - name: Check the syntax of all Python files
         run: python -m compileall -q src tools tests
 
+  ingestion:
+    name: Tests (ingestion script)
+    needs: quick
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install the packages of the ingestion script
+        run: pip install -r requirements.txt
+      - name: Run the tests, with a pretended S3
+        run: python -m unittest discover -s tests/unit
+
   test:
     name: Tests (${{ matrix.group }})
     needs: quick
@@ -42,6 +57,8 @@ jobs:
       fail-fast: false        # one failed group does not stop the others
       matrix:
         include:
+          - group: Bronze
+            notebooks: Bronze_layer
           - group: Silver
             notebooks: Silver_layer
           - group: Gold 1 to 3
@@ -71,15 +88,17 @@ jobs:
   all-passed:
     name: All checks passed
     if: always()
-    needs: [quick, test]
+    needs: [quick, ingestion, test]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Look at the results of the other jobs
         env:
           QUICK: ${{ needs.quick.result }}
+          INGESTION: ${{ needs.ingestion.result }}
           TEST: ${{ needs.test.result }}
         run: |
           echo "Notebooks and private data: $QUICK"
-          echo "Tests: $TEST"
-          test "$QUICK" = success && test "$TEST" = success
+          echo "Ingestion script: $INGESTION"
+          echo "Test notebooks: $TEST"
+          test "$QUICK" = success && test "$INGESTION" = success && test "$TEST" = success
