@@ -82,5 +82,5 @@
   <text x="318.0" y="425" class="n" text-anchor="end">counts</text>
   <rect x="248" y="486" width="726" height="64" rx="8" fill="#ffffff" stroke="#c4ccd4" stroke-width="1.2"/>
   <text x="611.0" y="513" class="bb" text-anchor="middle">Audit</text>
-  <text x="611.0" y="536" class="b" text-anchor="middle">Every Silver and Gold run writes one row with its counts, checks and status</text>
+  <text x="611.0" y="536" class="b" text-anchor="middle">Every Bronze, Silver and Gold run writes one row with its counts and status</text>
 </svg>

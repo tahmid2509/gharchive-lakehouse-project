@@ -63,7 +63,7 @@ You do this once.
 
 3. Click **Next** twice, without choosing a permission. Name the role `gharchive-github-loader` and click **Create role**.
 
-The line with `sub` is the lock. It names this repository and its `main` branch, so a copy of the repository, another branch or a pull request cannot use the role. The two numbers are the GitHub IDs of the owner and of the repository. GitHub adds them for repositories created after 15 July 2026. If you use a copy of this project, get your own numbers from `https://api.github.com/repos/OWNER/REPOSITORY`: `owner.id` and `id`. For an older repository, leave out both `@` signs and the numbers.
+The line with `sub` is the lock. It names this repository and its `main` branch, so a copy of the repository, another branch or a pull request cannot use the role. The two numbers are the GitHub IDs of the owner and of the repository. GitHub adds them for repositories created after 15 July 2026. If you use a copy of this project, get your own numbers from `https://api.github.com/repos/OWNER/REPOSITORY`: `owner.id` and `id`. For an older repository, leave out both `@` signs and the numbers. Also write the name of your bucket into the policy of step 3 and into `DEFAULT_BUCKET` in `src/ingestion/ingest_to_s3.py`.
 
 ### 3. Give the role the permission to add files
 
